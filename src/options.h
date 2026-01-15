@@ -128,6 +128,7 @@ class Options {
     bool isCXX() { return std == LangStd::CXX; }
     bool isISPC() { return std == LangStd::ISPC; }
     bool isSYCL() { return std == LangStd::SYCL; }
+    bool isHIP() { return std == LangStd::HIP; }
 
     void setCheckAlgo(CheckAlgo val) { check_algo = val; }
     CheckAlgo getCheckAlgo() { return check_algo; }

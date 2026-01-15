@@ -85,7 +85,7 @@ std::vector<OptionDescr> yarpgen::OptionParser::options_set{
      "Can't recognize standard",
      OptionParser::parseStandard,
      "c++",
-     {"c", "c++", "ispc", "sycl"}},
+     {"c", "c++", "ispc", "sycl", "hip"}},
     {OptionKind::CHECK_ALGO,
      "",
      "--check-algo",
@@ -371,6 +371,8 @@ void OptionParser::parseStandard(std::string std) {
         options.setLangStd(LangStd::ISPC);
     else if (std == "sycl")
         options.setLangStd(LangStd::SYCL);
+    else if (std == "hip")
+        options.setLangStd(LangStd::HIP);
     else
         printHelpAndExit("Bad language standard");
 }

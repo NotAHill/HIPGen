@@ -25,6 +25,7 @@ limitations under the License.
 #include "gen_policy.h"
 
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -256,7 +257,7 @@ class EmitCtx {
     // TODO: replace UID type of vars to something better
     static std::shared_ptr<EmitCtx> default_emit_ctx;
 
-    EmitCtx() : ispc_types(false), sycl_access(false) {
+    EmitCtx() : ispc_types(false), sycl_access(false), hip_kernel(false) {
         emit_policy = std::make_shared<EmitPolicy>();
     }
     std::shared_ptr<EmitPolicy> getEmitPolicy() { return emit_policy; }
@@ -270,10 +271,21 @@ class EmitCtx {
     void setSYCLPrefix(std::string _val) { sycl_prefix = std::move(_val); }
     std::string getSYCLPrefix() { return sycl_prefix; }
 
+    void setHIPKernel(bool _val) { hip_kernel = _val; }
+    bool isHIPKernel() { return hip_kernel; }
+
+    void addHIPOutputVar(std::string name) { hip_output_vars.insert(name); }
+    bool isHIPOutputVar(const std::string &name) {
+        return hip_output_vars.find(name) != hip_output_vars.end();
+    }
+    void clearHIPOutputVars() { hip_output_vars.clear(); }
+
   private:
     std::shared_ptr<EmitPolicy> emit_policy;
     bool ispc_types;
     bool sycl_access;
     std::string sycl_prefix;
+    bool hip_kernel;
+    std::set<std::string> hip_output_vars;
 };
 } // namespace yarpgen

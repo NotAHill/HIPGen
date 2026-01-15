@@ -50,7 +50,16 @@ std::string ScalarVar::getName(std::shared_ptr<EmitCtx> ctx) {
     std::string ret;
     if (!ctx->getSYCLPrefix().empty())
         ret = ctx->getSYCLPrefix();
-    ret += Data::getName(ctx);
+
+    std::string base_name = Data::getName(ctx);
+
+    // For HIP kernel mode, output variables are pointers that need dereferencing
+    if (ctx->isHIPKernel() && ctx->isHIPOutputVar(base_name)) {
+        ret = "(*d_" + base_name + ")";
+        return ret;
+    }
+
+    ret += base_name;
     if (ctx->useSYCLAccess())
         ret += "[0]";
     return ret;

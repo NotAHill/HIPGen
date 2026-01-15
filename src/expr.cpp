@@ -2007,6 +2007,67 @@ Expr::EvalResType SubscriptExpr::rebuild(EvalCtx &ctx) {
 
 void SubscriptExpr::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
                          std::string offset) {
+    // For HIP kernel mode, we need to linearize array accesses
+    if (ctx->isHIPKernel()) {
+        // Collect all indices by traversing the chain
+        // We store (index_expr, stencil_offset) pairs
+        std::vector<std::pair<std::shared_ptr<Expr>, int64_t>> indices;
+        std::shared_ptr<Array> base_array = nullptr;
+
+        // Start with this subscript expression
+        indices.push_back({idx, stencil_offset});
+        std::shared_ptr<Expr> current = array;
+
+        // Traverse the chain to collect indices (innermost first)
+        while (current->getKind() == IRNodeKind::SUBSCRIPT) {
+            auto subs = std::static_pointer_cast<SubscriptExpr>(current);
+            indices.push_back({subs->idx, subs->stencil_offset});
+            current = subs->array;
+        }
+
+        // The last element should be ArrayUseExpr
+        if (current->getKind() == IRNodeKind::ARRAY_USE) {
+            auto arr_use = std::static_pointer_cast<ArrayUseExpr>(current);
+            base_array = std::static_pointer_cast<Array>(arr_use->getValue());
+        }
+        else {
+            ERROR("Expected ArrayUseExpr at base of SubscriptExpr chain");
+        }
+
+        // Get array dimensions
+        auto arr_type = std::static_pointer_cast<ArrayType>(base_array->getType());
+        auto &dims = arr_type->getDimensions();
+
+        // Reverse indices to get them in dimension order (outermost first)
+        std::reverse(indices.begin(), indices.end());
+
+        stream << offset;
+        // Emit with d_ prefix for device arrays
+        stream << "d_" << base_array->getName(ctx) << "[";
+
+        // Compute linearized index: i0 * (d1 * d2 * ...) + i1 * (d2 * d3 * ...) + ...
+        for (size_t i = 0; i < indices.size(); ++i) {
+            if (i > 0)
+                stream << " + ";
+
+            // Emit the index with offset
+            stream << "(";
+            indices[i].first->emit(ctx, stream);
+            if (indices[i].second != 0) {
+                stream << (indices[i].second > 0 ? " + " : " - ")
+                       << std::to_string(std::abs(indices[i].second));
+            }
+            stream << ")";
+
+            // Multiply by the product of remaining dimensions
+            for (size_t j = i + 1; j < dims.size(); ++j) {
+                stream << " * " << dims[j];
+            }
+        }
+        stream << "]";
+        return;
+    }
+
     stream << offset;
     // TODO: it may cause some problems in the future
     array->emit(ctx, stream);
@@ -2941,7 +3002,7 @@ LibCallExpr::create(std::shared_ptr<PopulateCtx> ctx) {
     Options &options = Options::getInstance();
     if (options.isC())
         call_kind = rand_val_gen->getRandId(gen_pol->c_lib_call_distr);
-    else if (options.isCXX())
+    else if (options.isCXX() || options.isHIP())
         call_kind = rand_val_gen->getRandId(gen_pol->cxx_lib_call_distr);
     else if (options.isISPC())
         call_kind = rand_val_gen->getRandId(gen_pol->ispc_lib_call_distr);

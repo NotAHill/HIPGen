@@ -53,6 +53,7 @@ class StdID(enum.IntEnum):
     CXX = enum.auto()
     SYCL = enum.auto()
     ISPC = enum.auto()
+    HIP = enum.auto()
     MAX_STD_ID = enum.auto()
 
     def is_c (self):
@@ -61,7 +62,8 @@ class StdID(enum.IntEnum):
     def is_cxx (self):
         return self.value == StdID.CXX or \
                self.value == StdID.SYCL or \
-               self.value == StdID.ISPC
+               self.value == StdID.ISPC or \
+               self.value == StdID.HIP
 
     ''' Enum doesn't allow to use '++' in names, so we need this function. '''
     @staticmethod
@@ -74,6 +76,8 @@ class StdID(enum.IntEnum):
     def get_full_pretty_std_name (self):
         if self.value == StdID.SYCL:
             return "c++17"
+        if self.value == StdID.HIP:
+            return "c++11"
         if self.is_cxx():
             return "c++11"
         return "c99"
@@ -89,6 +93,8 @@ selected_standard = None
 def get_file_ext():
     if selected_standard.is_c():
         return ".c"
+    if selected_standard == StdID.HIP:
+        return ".hip"
     if selected_standard.is_cxx():
         return ".cpp"
     return None
@@ -96,6 +102,8 @@ def get_file_ext():
 def append_file_ext(file):
     if (file.startswith("func") and selected_standard == StdID.ISPC):
         return file + ".ispc"
+    if selected_standard == StdID.HIP:
+        return file + ".hip"
     if selected_standard.is_c():
         return file + ".c"
     if selected_standard.is_cxx():

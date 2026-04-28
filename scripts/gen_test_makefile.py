@@ -333,6 +333,8 @@ def gen_makefile(out_file_name, force, config_file, only_target=None, inject_bla
             compiler_name = target.specs.comp_c_name
         if common.selected_standard.is_cxx():
             compiler_name = target.specs.comp_cxx_name
+        if common.selected_standard == common.StdID.HIP:
+            compiler_name = target.specs.comp_cxx_name
         output += target.name + ": " + "COMPILER=" + compiler_name + "\n"
 
         optflags_str = target.name + ": " + "OPTFLAGS=" + target.args
@@ -353,12 +355,18 @@ def gen_makefile(out_file_name, force, config_file, only_target=None, inject_bla
                               StatisticsOptions.get_options(target.specs) + "\n"
                     stat_targets.remove(stat_target)
         output += target.name + ": " + "EXECUTABLE=" + target.name + "_" + executable.value + "\n"
-        output += target.name + ": " + "$(addprefix " + target.name + "_,"
-        if common.selected_standard != common.StdID.ISPC:
-            output += "$(SOURCES:" + common.get_file_ext() + "=.o))\n"
+        # HIP uses single-file compilation (driver.hip includes func.hip)
+        if common.selected_standard == common.StdID.HIP:
+            driver_source = sources.value.split()[0]  # Should be driver.hip
+            output += target.name + ": " + driver_source + "\n"
+            output += "\t" + "$(COMPILER) $(LDFLAGS) $(STDFLAGS) $(OPTFLAGS) -o $(EXECUTABLE) $<\n\n"
         else:
-            output += "$(patsubst %.ispc,%.o," + "$(SOURCES:" + common.get_file_ext() + "=.o))" + ")\n"
-        output += "\t" + "$(COMPILER) $(LDFLAGS) $(STDFLAGS) $(OPTFLAGS) -o $(EXECUTABLE) $^\n\n"
+            output += target.name + ": " + "$(addprefix " + target.name + "_,"
+            if common.selected_standard != common.StdID.ISPC:
+                output += "$(SOURCES:" + common.get_file_ext() + "=.o))\n"
+            else:
+                output += "$(patsubst %.ispc,%.o," + "$(SOURCES:" + common.get_file_ext() + "=.o))" + ")\n"
+            output += "\t" + "$(COMPILER) $(LDFLAGS) $(STDFLAGS) $(OPTFLAGS) -o $(EXECUTABLE) $^\n\n"
 
     if stat_targets is not None and len(stat_targets) != 0:
         common.log_msg(logging.WARNING, "Can't find relevant stat_targets: " + str(stat_targets), forced_duplication=True)

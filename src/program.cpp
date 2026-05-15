@@ -626,7 +626,7 @@ void ProgramGenerator::emitMain(std::shared_ptr<EmitCtx> ctx,
         stream << "        } \\\n";
         stream << "    } while(0)\n\n";
 
-        stream << "int main() {\n";
+        stream << "int main(int argc, char *argv[]) {\n";
         stream << "    init();\n\n";
 
         // Declare device pointers for output variables
@@ -731,8 +731,10 @@ void ProgramGenerator::emitMain(std::shared_ptr<EmitCtx> ctx,
                    << "), hipMemcpyHostToDevice));\n";
         }
 
-        stream << "\n    // Launch kernel with 1 block and 1 thread\n";
-        stream << "    test_kernel<<<1, 1>>>(";
+        stream << "\n    // num_threads is passed at runtime to prevent compiler constant-folding\n";
+        stream << "    int num_threads = 1;\n";
+        stream << "    if (argc > 1) num_threads = atoi(argv[1]);\n";
+        stream << "    test_kernel<<<1, num_threads>>>(";
 
         // Pass input variables by value
         bool emit_any = false;

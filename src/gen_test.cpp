@@ -21,12 +21,15 @@ limitations under the License.
 #include "options.h"
 #include "program.h"
 #include "stmt.h"
+#include "utils.h"
 
 #include <cassert>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <sys/stat.h>
+#include <sys/types.h>
 
 using namespace yarpgen;
 
@@ -38,6 +41,7 @@ static std::string readFile(const std::string &path) {
 
 void test_simple_sync_emits_barriers() {
     yarpgen::OptionParser::initOptions();
+    mkdir("/tmp/sync_test", 0755);
     // Use = syntax since yarpgen uses --option=value style
     const char *args[] = {"yarpgen", "--std=hip", "--mode=simple-sync",
                           "--seed=1", "--out-dir=/tmp/sync_test"};
@@ -53,6 +57,26 @@ void test_simple_sync_emits_barriers() {
     }
 }
 
+void test_emi_dead_inserts_real_blocks() {
+    yarpgen::OptionParser::initOptions();
+    // Ensure the output directory exists — yarpgen does not create it.
+    mkdir("/tmp/emi_dead_test", 0755);
+    const char *args[] = {"yarpgen", "--std=hip", "--mode=emi-dead",
+                          "--seed=7", "--out-dir=/tmp/emi_dead_test"};
+    yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+    // Re-seed the global RNG using the parsed --seed value, mirroring main().
+    yarpgen::rand_val_gen =
+        std::make_shared<yarpgen::RandValGen>(yarpgen::Options::getInstance().getSeed());
+    yarpgen::ProgramGenerator gen;
+    gen.emit();
+    std::string content = readFile("/tmp/emi_dead_test/func.hip");
+    if (content.find("if (dead[") == std::string::npos) {
+        std::cerr << "FAIL: test_emi_dead_inserts_real_blocks - no dead block found\n";
+        std::exit(1);
+    }
+    std::cerr << "PASS: test_emi_dead_inserts_real_blocks\n";
+}
+
 int main() {
     rand_val_gen = std::make_shared<RandValGen>(0);
 
@@ -61,6 +85,13 @@ int main() {
     auto emit_ctx = std::make_shared<EmitCtx>();
     scope_stmt->emit(emit_ctx, std::cout);
     std::cout << std::endl;
+
+    // Run the EMI-dead test first — yarpgen's Statistics singleton accumulates
+    // stmt_num across invocations within the same process. The first emit()
+    // exhausts the stmt budget; subsequent emits produce minimal programs that
+    // cannot exercise statement-injection logic reliably.
+    test_emi_dead_inserts_real_blocks();
+    std::cout << "test_emi_dead_inserts_real_blocks PASSED" << std::endl;
 
     test_simple_sync_emits_barriers();
     std::cout << "test_simple_sync_emits_barriers PASSED" << std::endl;

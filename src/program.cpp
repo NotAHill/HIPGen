@@ -543,6 +543,7 @@ void ProgramGenerator::emitTest(std::shared_ptr<EmitCtx> ctx,
         }
 
         ctx->setHIPKernel(true);
+        ctx->setGenPolicy(std::make_shared<GenPolicy>());
         new_test->emit(ctx, stream, "");
         ctx->setHIPKernel(false);
         ctx->clearHIPOutputVars();

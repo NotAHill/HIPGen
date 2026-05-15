@@ -163,6 +163,7 @@ enum class OptionKind {
     MUTATE,
     MUTATION_SEED,
     UB_IN_DC,
+    HIP_MODE,
     MAX_OPTION_ID
 };
 
@@ -215,6 +216,12 @@ enum class SpecialConst {
 enum class CheckAlgo { HASH, ASSERTS, PRECOMPUTE, MAX_CHECK_ALGO };
 
 enum class MutationKind { NONE, EXPRS, ALL, MAX_MUTATION_FIND };
+
+enum class HIPMode {
+    SIMPLE_SYNC,
+    EMI_DEAD,
+    EMI_LIVE,
+};
 
 // TODO: not all of the cases are supported yet
 enum class ArrayDimsUseKind { FEWER, SAME, MORE };

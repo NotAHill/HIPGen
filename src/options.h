@@ -100,7 +100,7 @@ class OptionParser {
     static void parseMutationKind(std::string mutate_str);
     static void parseMutationSeed(std::string mutation_seed_str);
     static void parseAllowUBInDC(std::string allow_ub_in_dc_str);
-    static void parseHIPMode(std::string val);
+    static void parseHIPMode(std::string mode_str);
 };
 
 class Options {
@@ -181,7 +181,7 @@ class Options {
     bool hasAnyEMIMode() const {
         return hasHIPMode(HIPMode::EMI_DEAD) || hasHIPMode(HIPMode::EMI_LIVE);
     }
-    std::vector<HIPMode> getHIPModes() const { return hip_modes; }
+    const std::vector<HIPMode>& getHIPModes() const { return hip_modes; }
 
     void dump(std::ostream &stream);
 

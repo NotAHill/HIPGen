@@ -221,6 +221,7 @@ enum class HIPMode {
     SIMPLE_SYNC,
     EMI_DEAD,
     EMI_LIVE,
+    MAX_HIP_MODE,
 };
 
 // TODO: not all of the cases are supported yet

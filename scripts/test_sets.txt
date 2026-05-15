@@ -45,6 +45,7 @@ icc         | icpc                | icc               | -fPIC -mcmodel=large -w 
 icx         | icpx                | icx               | -fPIC -mcmodel=large -w -fopenmp-simd -mllvm -vec-threshold=0                    | -march=
 dpcpp       | clang++             | clang             | -fsycl -w                                                   | -march=
 ispc        | ispc-proxy          | ispc-proxy        | -woff --pic --mcmodel=large                                 | --target=
+hipcc       | hipcc               | hipcc             | -fPIC -mcmodel=large -w                                     | --offload-arch=
 
 Testing sets:
 # Set name - codename for testing set
@@ -134,6 +135,10 @@ ispc_avx2_i64x4_opt       | ispc   | -O2       | avx2-i64x4       |
 ispc_avx512skx-i32x16_opt | ispc   | -O2       | avx512skx-i32x16 | skx
 ispc_avx512skx-i8x64_opt  | ispc   | -O2       | avx512skx-i8x64  | skx
 ispc_avx512skx-i16x32_opt | ispc   | -O2       | avx512skx-i16x32 | skx
+
+# HIP testing
+hipcc_no_opt     | hipcc     | -O0       |                |
+hipcc_opt        | hipcc     | -O3       |                |
 
 Options for statistics' capture:
 #Spec name  | Arguments

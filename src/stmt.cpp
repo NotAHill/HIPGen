@@ -26,6 +26,9 @@ limitations under the License.
 
 using namespace yarpgen;
 
+// Size of the EMI dead[] array — keep in sync with EMI_DEAD_SIZE in program.cpp
+static constexpr int EMI_DEAD_SIZE = 8;
+
 void ExprStmt::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
                     std::string offset) {
     stream << offset;
@@ -101,12 +104,42 @@ void DeclStmt::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
 
 void StmtBlock::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
                      std::string offset) {
+    Options &options = Options::getInstance();
+    auto gen_pol = ctx->getGenPolicy();
+    bool in_hip_kernel = options.isHIP() && ctx->isHIPKernel() && gen_pol != nullptr;
+
+    bool do_simple_sync = in_hip_kernel && options.hasHIPMode(HIPMode::SIMPLE_SYNC);
+    bool do_emi_live    = in_hip_kernel && options.hasHIPMode(HIPMode::EMI_LIVE);
+
     for (const auto &stmt : stmts) {
-        stmt->emit(ctx, stream, offset);
-        // TODO: will that work if we have suffix?
-        if (stmt->getKind() != IRNodeKind::LOOP_SEQ &&
-            stmt->getKind() != IRNodeKind::LOOP_NEST)
-            stream << "\n";
+        bool needs_newline = stmt->getKind() != IRNodeKind::LOOP_SEQ &&
+                             stmt->getKind() != IRNodeKind::LOOP_NEST;
+
+        // EMI live: wrap live statement with always-true dead[]-guard.
+        // dead[rnd1] != dead[rnd2] is always true when rnd1 > rnd2 (since dead[j]=j)
+        // but the compiler cannot resolve this statically — dead[] is a runtime param.
+        bool wrap_live = do_emi_live &&
+                         rand_val_gen->getRandId(gen_pol->emi_live_stmt_distr);
+        if (wrap_live) {
+            int rnd1 = static_cast<int>(rand_val_gen->getRandValue(1, EMI_DEAD_SIZE - 1));
+            int rnd2 = static_cast<int>(rand_val_gen->getRandValue(0, rnd1 - 1));
+            stream << offset << "if (dead[" << rnd1 << "] != dead[" << rnd2 << "]) {\n";
+            stmt->emit(ctx, stream, offset + "    ");
+            if (needs_newline) stream << "\n";
+            stream << offset << "}\n";
+        } else {
+            stmt->emit(ctx, stream, offset);
+            // TODO: will that work if we have suffix?
+            if (needs_newline) stream << "\n";
+        }
+
+        // simple-sync: insert barrier intrinsics after each statement
+        if (do_simple_sync) {
+            if (rand_val_gen->getRandId(gen_pol->sync_threads_distr))
+                stream << offset << "__syncthreads();\n";
+            if (rand_val_gen->getRandId(gen_pol->sync_warp_distr))
+                stream << offset << "__syncwarp();\n";
+        }
     }
 }
 

@@ -419,6 +419,14 @@ GenPolicy::GenPolicy() {
     vectorizable_loop_distr.emplace_back(true, 20);
     vectorizable_loop_distr.emplace_back(false, 70);
     shuffleProbProxy(vectorizable_loop_distr);
+
+    // HIP single-thread mode defaults (empirical — retune after measuring output)
+    sync_threads_distr   = {{false, 90}, {true, 10}};  // ~10% insertion rate
+    sync_warp_distr      = {{false, 95}, {true, 5}};   // ~5% insertion rate
+    emi_dead_block_distr = {{false, 85}, {true, 15}};  // ~15% chance per statement boundary
+    emi_dead_max_count   = 5;  // at most 5 dead blocks per kernel regardless of probability
+    emi_live_stmt_distr  = {{false, 92}, {true, 8}};   // ~8% of statements get wrapped
+    emi_live_expr_distr  = {{false, 90}, {true, 10}};  // ~10% of emitted expressions get mutated
 }
 
 void GenPolicy::makeVectorizable() {

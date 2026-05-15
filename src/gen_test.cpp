@@ -18,11 +18,40 @@ limitations under the License.
 //////////////////////////////////////////////////////////////////////////////
 
 #include "context.h"
+#include "options.h"
+#include "program.h"
 #include "stmt.h"
 
+#include <cassert>
+#include <cstdlib>
+#include <fstream>
 #include <iostream>
+#include <string>
 
 using namespace yarpgen;
+
+static std::string readFile(const std::string &path) {
+    std::ifstream f(path);
+    return std::string((std::istreambuf_iterator<char>(f)),
+                        std::istreambuf_iterator<char>());
+}
+
+void test_simple_sync_emits_barriers() {
+    yarpgen::OptionParser::initOptions();
+    // Use = syntax since yarpgen uses --option=value style
+    const char *args[] = {"yarpgen", "--std=hip", "--mode=simple-sync",
+                          "--seed=1", "--out-dir=/tmp/sync_test"};
+    yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+    yarpgen::ProgramGenerator gen;
+    gen.emit();
+    std::string content = readFile("/tmp/sync_test/func.hip");
+    if (content.find("__syncthreads()") == std::string::npos &&
+        content.find("__syncwarp()") == std::string::npos) {
+        std::cerr << "FAIL: test_simple_sync_emits_barriers: "
+                  << "no __syncthreads() or __syncwarp() found in func.hip\n";
+        std::exit(1);
+    }
+}
 
 int main() {
     rand_val_gen = std::make_shared<RandValGen>(0);
@@ -32,5 +61,8 @@ int main() {
     auto emit_ctx = std::make_shared<EmitCtx>();
     scope_stmt->emit(emit_ctx, std::cout);
     std::cout << std::endl;
+
+    test_simple_sync_emits_barriers();
+    std::cout << "test_simple_sync_emits_barriers PASSED" << std::endl;
     return 0;
 }

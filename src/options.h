@@ -19,6 +19,7 @@ limitations under the License.
 #pragma once
 
 #include "enums.h"
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
@@ -99,6 +100,7 @@ class OptionParser {
     static void parseMutationKind(std::string mutate_str);
     static void parseMutationSeed(std::string mutation_seed_str);
     static void parseAllowUBInDC(std::string allow_ub_in_dc_str);
+    static void parseHIPMode(std::string val);
 };
 
 class Options {
@@ -169,6 +171,18 @@ class Options {
     void setAllowUBInDC(OptionLevel _val) { allow_ub_in_dc = _val; }
     OptionLevel getAllowUBInDC() { return allow_ub_in_dc; }
 
+    void addHIPMode(HIPMode mode) {
+        if (std::find(hip_modes.begin(), hip_modes.end(), mode) == hip_modes.end())
+            hip_modes.push_back(mode);
+    }
+    bool hasHIPMode(HIPMode mode) const {
+        return std::find(hip_modes.begin(), hip_modes.end(), mode) != hip_modes.end();
+    }
+    bool hasAnyEMIMode() const {
+        return hasHIPMode(HIPMode::EMI_DEAD) || hasHIPMode(HIPMode::EMI_LIVE);
+    }
+    std::vector<HIPMode> getHIPModes() const { return hip_modes; }
+
     void dump(std::ostream &stream);
 
   private:
@@ -211,5 +225,7 @@ class Options {
 
     // If we want to allow Undefined Behavior in Dead Code
     OptionLevel allow_ub_in_dc;
+
+    std::vector<HIPMode> hip_modes;
 };
 } // namespace yarpgen

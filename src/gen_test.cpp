@@ -20,6 +20,7 @@ limitations under the License.
 #include "context.h"
 #include "options.h"
 #include "program.h"
+#include "statistics.h"
 #include "stmt.h"
 #include "utils.h"
 
@@ -77,6 +78,30 @@ void test_emi_dead_inserts_real_blocks() {
     std::cerr << "PASS: test_emi_dead_inserts_real_blocks\n";
 }
 
+void test_emi_live_mutates_expressions() {
+    yarpgen::OptionParser::initOptions();
+    mkdir("/tmp/emi_live_test", 0755);
+    const char *args[] = {"yarpgen", "--std=hip", "--mode=emi-live",
+                          "--seed=123", "--out-dir=/tmp/emi_live_test"};
+    yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+    // Reset the Statistics singleton so the stmt budget is not exhausted from
+    // previous test runs in this process.
+    yarpgen::Statistics::getInstance().reset();
+    yarpgen::rand_val_gen =
+        std::make_shared<yarpgen::RandValGen>(yarpgen::Options::getInstance().getSeed());
+    yarpgen::ProgramGenerator gen;
+    gen.emit();
+    std::string content = readFile("/tmp/emi_live_test/func.hip");
+    bool has_mutation = content.find("+ 0)") != std::string::npos ||
+                        content.find("| 0)") != std::string::npos ||
+                        content.find("^ 0)") != std::string::npos;
+    if (!has_mutation) {
+        std::cerr << "FAIL: test_emi_live_mutates_expressions - no identity mutations found\n";
+        std::exit(1);
+    }
+    std::cerr << "PASS: test_emi_live_mutates_expressions\n";
+}
+
 int main() {
     rand_val_gen = std::make_shared<RandValGen>(0);
 
@@ -95,5 +120,8 @@ int main() {
 
     test_simple_sync_emits_barriers();
     std::cout << "test_simple_sync_emits_barriers PASSED" << std::endl;
+
+    test_emi_live_mutates_expressions();
+    std::cout << "test_emi_live_mutates_expressions PASSED" << std::endl;
     return 0;
 }

@@ -32,6 +32,7 @@ class Statistics {
 
     void addStmt(size_t val = 1) { stmt_num += val; }
     size_t getStmtNum() { return stmt_num; }
+    void reset() { stmt_num = 0; ub_num.fill(0); }
 
     void addUB(UBKind kind) { ub_num.at(static_cast<size_t>(kind))++; }
 

@@ -256,7 +256,7 @@ GPU programs use various synchronization primitives that require careful compile
 
 Compiler fuzzing is an automated testing technique that involves generating test programs and checking whether the compiler handles them correctly. The primary goals are to find compiler crashes where programs cause the compiler to crash or hang, miscompilations where the compiler generates incorrect code, and optimization bugs where optimizations change program semantics. Compiler fuzzing has been remarkably successful, finding thousands of bugs in production compilers including GCC, Clang, and MSVC \cite{chen2020survey}.
 
-There are several approaches to compiler testing, each with different trade-offs. Random program generation creates syntactically and semantically valid programs randomly, with the challenge being to ensure generated programs are valid while still exercising diverse compiler paths. Program transformation starts with a valid seed program and applies semantics-preserving transformations to generate variants, ensuring validity but potentially limiting exploration capability. Test case reduction automatically minimizes failing test cases to minimal reproducers when bugs are found, aiding debugging and helping identify root causes. Metamorphic testing generates multiple versions of a program that should produce the same result and compares their outputs to detect discrepancies.
+There are several approaches to compiler testing, each with different trade-offs. Random program generation creates syntactically and semantically valid programs randomly, with the challenge being to ensure generated programs are valid while still exercising diverse compiler paths. Program transformation starts with a valid seed program and applies semantics-preserving transformations to generate variants, ensuring validity but potentially limiting exploration capability. Test case reduction automatically minimizes failing test cases to minimal reproducers when bugs are found, aiding debugging and helping identify root causes. Metamorphic testing \cite{chen1998metamorphic} generates multiple versions of a program that should produce the same result and compares their outputs to detect discrepancies.
 
 \section{Literature Review}
 
@@ -286,7 +286,7 @@ The second version of YARPGen extended the approach with several improvements. Y
 
 YARPGen v2 also added C++ support, enabling generation of code using templates, classes and inheritance, operator overloading, and lambda expressions. This broadened the scope of testing to cover C++ compiler frontends and optimizations specific to C++ features.
 
-Another important addition in YARPGen v2 was support for ISPC (Intel SPMD Program Compiler), a C-based language for SIMD programming. This is particularly relevant to this project because ISPC's SPMD (Single Program, Multiple Data) execution model is similar to GPU programming models. The techniques used to generate valid ISPC programs that avoid data races and correctly handle divergent control flow could potentially be adapted for HIP.
+Another important addition in YARPGen v2 was support for ISPC (Intel SPMD Program Compiler) \cite{livinskii2023ispc}, a C-based language for SIMD programming. This is particularly relevant to this project because ISPC's SPMD (Single Program, Multiple Data) execution model is similar to GPU programming models. The techniques used to generate valid ISPC programs that avoid data races and correctly handle divergent control flow could potentially be adapted for HIP.
 
 The relevance of YARPGen to HIP testing is significant. The ISPC target demonstrates that YARPGen can generate code for SIMD/SPMD execution models similar to GPU kernels. Loop optimization testing is analogous to testing GPU thread-level parallelism, where many threads execute the same code on different data. The focus on data flow and memory access patterns is crucial for GPU programs, where memory performance dominates execution time.
 
@@ -435,48 +435,71 @@ This chapter describes the evaluation methodology for assessing the effectivenes
 
 \section{Evaluation Goals}
 
-The primary objective of this evaluation is to quantify the efficacy of automated testing in the context of GPU compilation. Specifically, we aim to determine the volume and severity of bugs discoverable through fuzzing, differentiating between compiler crashes, miscompilations, and performance regressions. Beyond raw bug counts, the study seeks to establish a comparative ranking of the proposed approaches—contrasting the effectiveness of generative methods (such as the YARPGen extension) against transformation-based techniques (EMI).
+The primary objective of this evaluation is to quantify the efficacy of automated testing in the context of GPU compilation. Specifically, we aim to determine the volume and severity of bugs discoverable through fuzzing, differentiating between compiler crashes, miscompilations, and performance regressions. Beyond raw bug counts, the study seeks to establish a comparative ranking of the proposed approaches, contrasting the effectiveness of generative methods (such as the YARPGen extension) against transformation-based techniques (EMI).
 
-Secondary goals include measuring the extent of the compiler's codebase exercised by the generated test suites (code coverage) and verifying the generator's ability to produce syntactically valid constructs for GPU-specific features like wavefronts and synchronization primitives (feature coverage). Finally, we assess the practical viability of these tools by measuring their efficiency in terms of resource consumption and the "actionability" of the reported bugs—defined by the ease with which they can be reduced and reproduced.
+Secondary goals include measuring the extent of the compiler's codebase exercised by the generated test suites (code coverage) and verifying the generator's ability to produce syntactically valid constructs for GPU-specific features like wavefronts and synchronization primitives (feature coverage). Finally, we assess the practical viability of these tools by measuring their efficiency in terms of resource consumption and the ``actionability'' of the reported bugs, defined by the ease with which they can be reduced and reproduced.
 
 \section{Evaluation Metrics}
 
-To ensure a rigorous comparison, we define a set of formal metrics divided into three categories: bug detection capability, test coverage, and computational efficiency.
+To ensure a rigorous comparison, we define a set of formal metrics divided into three categories: bug detection capability, test coverage, and computational efficiency. Each metric is chosen to address a specific question about the fuzzer's behaviour; the rationale for each choice is given alongside its definition.
 
 \subsection{Bug Detection and Classification}
 
-The most direct measure of effectiveness is the set of unique bugs discovered, denoted as $\mathcal{B}$. We classify this set into disjoint subsets based on the failure mode:
+The most direct measure of effectiveness is the set of unique bugs discovered, denoted as $\mathcal{B}$. Not all bugs have equal impact: a compiler crash that terminates compilation is far more disruptive than a performance regression, and a silent miscompilation in a safety-critical kernel is more dangerous than either. Classifying bugs by failure mode therefore serves two purposes: it allows different approaches to be compared on the specific fault classes they target, and it ensures that bug counts alone do not obscure important qualitative differences. We classify the set $\mathcal{B}$ into disjoint subsets based on the failure mode:
 $$ \mathcal{B} = \mathcal{B}_{crash} \cup \mathcal{B}_{err} \cup \mathcal{B}_{mis} \cup \mathcal{B}_{perf} $$
 where:
 \begin{itemize}
     \item $\mathcal{B}_{crash}$: Inputs causing compiler segmentation faults or internal assertions.
     \item $\mathcal{B}_{err}$: Valid inputs triggering spurious compilation errors.
     \item $\mathcal{B}_{mis}$: Inputs compiling successfully but executing incorrectly (miscompilations).
-    \item $\mathcal{B}_{perf}$: Inputs showing significant performance degradation across optimization levels.
+    \item $\mathcal{B}_{perf}$: Inputs showing significant performance degradation across optimisation levels.
 \end{itemize}
 
-We further define the \textbf{Bug Severity Score} ($S$) to weight bugs by their impact. Assigning weights $w_c, w_h, w_m, w_l$ to Critical, High, Medium, and Low severity bugs respectively, the total severity score for an approach is calculated as:
+A raw count of $|\mathcal{B}|$ treats all bugs equally, which misrepresents the practical cost of each fault class. To address this, we define the \textbf{Bug Severity Score} ($S$), which weights each discovered bug by its impact on end users. A miscompilation in a parallel reduction kernel ($\mathcal{B}_{mis}$) is assigned a higher weight than a performance regression ($\mathcal{B}_{perf}$), reflecting the relative difficulty of detecting and diagnosing each fault class in practice. Assigning weights $w_c, w_h, w_m, w_l$ to Critical, High, Medium, and Low severity bugs respectively, the total severity score for an approach is:
 $$ S = \sum_{b \in \mathcal{B}} w(b) $$
+This weighted sum allows two fuzzers that find the same number of bugs to be distinguished when one consistently finds more severe defects than the other.
+
+\subsection{Oracle Design and Checksum Construction}
+
+Before defining coverage metrics, it is necessary to describe how we determine whether a generated test program has been miscompiled, since the choice of oracle directly constrains what the coverage and bug-detection metrics can capture.
+
+The primary oracle is differential testing across optimisation levels: the same generated kernel is compiled at \texttt{-O0} and \texttt{-O3}, executed with the same inputs, and the outputs are compared. A discrepancy signals a miscompilation in one of the optimised compilation paths. This oracle is well-suited to the HIP compiler because miscompilations in GPU backends tend to cluster in optimisation passes (loop unrolling, vectorisation, scalar evolution) that are active only at higher optimisation levels.
+
+To compare outputs without being sensitive to thread scheduling order, each generated kernel writes one integer result per thread to a distinct location in a flat output array, following the compute\_loop pattern described in the Background chapter. After the kernel completes, the host aggregates the per-thread values into a single checksum using a bitwise XOR reduction over all elements:
+$$\text{checksum} = \bigoplus_{i=0}^{N-1} \textit{output}[i]$$
+XOR is chosen over addition or multiplication for two reasons. First, it is order-independent: $a \oplus b = b \oplus a$ and the XOR of any set of values is the same regardless of the order in which they are combined, which means the checksum does not depend on the order in which threads complete their writes to the output array. Second, XOR is sensitive to single-bit flips in any element: if the compiler miscompiles the computation for even one thread, at least one output value will differ, which will propagate into the checksum and be detected. A summation-based checksum would provide similar sensitivity to additive errors but could miss sign-cancellation artefacts; XOR avoids this class of false negative entirely. The combination of per-thread isolation (no shared writable state) and an order-independent aggregation function means the oracle produces a deterministic result on correct hardware regardless of wavefront scheduling.
 
 \subsection{Coverage Analysis}
 
 \subsubsection{Feature Coverage}
-To measure how well the generator explores the HIP language, we define the Feature Coverage Ratio ($C_F$). Let $\mathcal{F}$ be the set of all targetable HIP language features, and $\mathcal{F}_{test}$ be the set of features present in at least one valid generated test case. The coverage is given by:
+
+A fuzzer that generates syntactically valid but structurally monotonous programs may compile successfully yet exercise only a narrow slice of the compiler. Feature coverage measures how broad the generator's output is across the space of HIP language constructs. This is particularly important for a GPU compiler, where different language features route code through distinct backend pipelines: a kernel using \texttt{\_\_shared\_\_} memory exercises the local data share allocation logic, while a kernel using wavefront intrinsics exercises divergence analysis and scalar instruction selection. A generator that never produces one of these constructs provides no signal about compiler correctness in that path.
+
+Let $\mathcal{F}_{total}$ be the set of all targetable HIP language features defined in the generator's grammar (e.g., shared memory, atomic operations, wavefront intrinsics, multiple address spaces), and $\mathcal{F}_{test}$ be the set of features present in at least one valid generated test case. The Feature Coverage Ratio is:
 $$ C_F = \frac{|\mathcal{F}_{test}|}{|\mathcal{F}_{total}|} \times 100\% $$
+A high $C_F$ confirms that the generator exercises the compiler broadly; a low $C_F$ indicates that the generation strategy is biased towards a narrow subset of constructs and should be rebalanced. Note that $C_F$ measures syntactic feature presence, not semantic depth; it is a necessary but not sufficient condition for comprehensive compiler coverage.
+
+\subsubsection{Branch Coverage of the Compiler}
+
+Alongside feature coverage of the generated programs, we measure branch coverage of the \textit{compiler itself} (not of the generated programs), using \texttt{gcov} or LLVM's source-based coverage tooling applied to the HIP-Clang and AMDGPU backend source trees. Branch coverage of the compiler is the appropriate coverage metric here because the goal is to exercise compiler code paths, not program paths: two semantically different generated kernels that happen to trigger the same compiler branch provide no additional coverage signal, while a single kernel that reaches a previously uncovered branch in the register allocator or divergence analysis pass is highly valuable. We measure the incremental branch coverage added by each tool relative to the coverage achieved by the existing ROCm regression suite, which constitutes the coverage baseline.
 
 \subsubsection{Structural Diversity}
-We assess the structural diversity of the test suite by measuring the distribution of kernel sizes and control flow complexity. We calculate the average Cyclomatic Complexity ($V(G)$) of the generated kernels to ensure the fuzzer is not simply generating trivial linear code.
+
+We assess the structural diversity of the test suite by measuring the distribution of kernel sizes and control flow complexity. We calculate the average Cyclomatic Complexity ($V(G)$) of the generated kernels to ensure the fuzzer is not simply generating trivial linear code. A test suite dominated by straight-line kernels will not exercise the compiler's control flow graph analyses or loop transformation passes, regardless of how high its $C_F$ value is.
 
 \subsection{Efficiency and Actionability}
 
 \subsubsection{Discovery Efficiency}
-Efficiency is measured as the rate of unique bug discovery relative to the computational resources invested. Let $T$ be the total CPU-hours allocated to the fuzzing campaign. The Efficiency Rating ($E$) is defined as:
+
+Not all testing resources are equal: GPU kernel compilation and execution is orders of magnitude slower than CPU compilation, so the number of test cases that can be evaluated per unit of wall-clock time varies substantially across tools. A fair comparison of bug-finding power must therefore normalise by the computational cost incurred, not just by the number of test cases generated. Let $T$ be the total wall-clock hours allocated to the fuzzing campaign. The Efficiency Rating ($E$) measures how many unique bugs each hour of compute time produces:
 $$ E = \frac{|\mathcal{B}_{unique}|}{T} $$
+A higher $E$ means the tool finds bugs faster for a given hardware budget, which is directly relevant to practical deployment decisions.
 
 \subsubsection{Reduction Ratio}
-The utility of a fuzzer depends on the reducibility of its output. For a given test case $t$ with size $Size(t)$ (measured in tokens or lines of code), and its reduced form $t_{red}$, the Reduction Ratio ($RR$) is:
+
+Even when a fuzzer finds a genuine bug, the raw failing test case is typically large and contains substantial code irrelevant to the fault. The actionability of a bug report depends on how quickly a developer can identify the root cause, which in turn depends on the size of the minimal reproducer. The Reduction Ratio measures how compressible the raw output is: for a given test case $t$ with size $Size(t)$ (measured in tokens), and its automatically reduced form $t_{red}$, the Reduction Ratio is:
 $$ RR(t) = 1 - \frac{Size(t_{red})}{Size(t)} $$
-A higher $RR$ indicates that the raw test cases are large but reducible, whereas a lower $RR$ combined with a small initial size suggests the generator produces concise test cases by default.
+A higher $RR$ indicates that the raw test cases are large but reducible to small reproducers -- which is the normal behaviour of structured program generators such as YARPGen. A lower $RR$ combined with a small initial $Size(t)$ indicates that the generator already produces concise test cases by default, reducing the burden on the reduction tool. Both profiles are acceptable; what is undesirable is a high $Size(t)$ combined with a low $RR$, which would indicate that raw test cases are large and difficult to reduce, making bugs hard to report and fix.
 
 \section{Experimental Design}
 
@@ -507,7 +530,13 @@ To understand the contribution of specific components, we will conduct ablation 
 
 \subsection{Statistical Significance}
 \label{sec:stats}
-Due to the stochastic nature of fuzzing, a single run is insufficient for drawing conclusions. We will execute each experimental configuration $N \geq 5$ times using distinct random seed sequences. We will report the arithmetic mean, standard deviation ($\sigma$), and 95\% confidence interval for all metrics. When comparing two approaches $A$ and $B$, we will use the Mann-Whitney U test to determine whether the difference in bug detection rates is statistically significant ($p < 0.05$), and will additionally report the effect size as rank-biserial correlation $r = 1 - \frac{2U}{n_1 n_2}$ to distinguish practically significant differences from statistically significant but negligible ones.
+Due to the stochastic nature of fuzzing, a single run is insufficient for drawing conclusions. We will execute each experimental configuration $N \geq 5$ times using distinct random seed sequences. We will report the arithmetic mean, standard deviation ($\sigma$), and 95\% confidence interval for all metrics.
+
+When comparing two approaches $A$ and $B$, we use the \textbf{Mann-Whitney U test} rather than a t-test to determine whether the difference in bug detection rates is statistically significant ($p < 0.05$). The Mann-Whitney U test is appropriate here for two reasons. First, the distribution of bugs found per fuzzing run is not expected to be normal: a single unusually productive run (one in which the random seed sequence happens to exercise a particularly bug-prone region of the compiler) can skew the mean substantially, violating the normality assumption underlying the t-test. The Mann-Whitney U test is non-parametric: it operates on the rank ordering of results across runs rather than on their absolute values, making it robust to such outliers. Second, with only $N = 5$ repetitions per configuration, the sample size is too small for the central limit theorem to guarantee approximate normality, further ruling out the t-test. The Mann-Whitney U test remains valid for small samples without distributional assumptions.
+
+Statistical significance alone, however, does not imply practical importance. A difference of one bug per 24-hour campaign might be statistically significant at $p < 0.05$ given low variance, yet be too small to influence tool selection decisions. We therefore additionally report the \textbf{effect size} as rank-biserial correlation:
+$$r = 1 - \frac{2U}{n_1 n_2}$$
+where $U$ is the Mann-Whitney statistic and $n_1, n_2$ are the sample sizes for the two approaches being compared. The rank-biserial correlation $r$ ranges from $-1$ to $+1$ and can be interpreted directly: $r = 0.5$ means that in 75\% of pairwise comparisons between one run of $A$ and one run of $B$, approach $A$ finds more bugs. Reporting effect size alongside the p-value ensures that the evaluation distinguishes between differences that are statistically detectable and differences that are large enough to be practically meaningful.
 
 A unique bug is defined operationally as a distinct root-cause compiler defect identified by a unique normalised error fingerprint (compiler crash message or miscompilation direction) confirmed by at least one minimised reproducer, where no two distinct bugs share a minimised reproducer. This definition is stated prior to data collection to prevent post-hoc rationalisation of deduplication decisions.
 

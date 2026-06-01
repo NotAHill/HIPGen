@@ -134,6 +134,36 @@ void test_basic_mode_generates_parallel_kernel() {
     std::cerr << "PASS: test_basic_mode_generates_parallel_kernel\n";
 }
 
+void test_basic_mode_shared_scratch_appears() {
+    // 15% probability per kernel — try 30 seeds to get at least one
+    bool found = false;
+    for (int seed = 1; seed <= 30 && !found; ++seed) {
+        yarpgen::Statistics::getInstance().reset();
+        yarpgen::OptionParser::initOptions();
+        std::string out_dir = "/tmp/shared_test_" + std::to_string(seed);
+        std::string arg_seed = "--seed=" + std::to_string(seed);
+        std::string arg_out  = "--out-dir=" + out_dir;
+        const char *args[] = {"yarpgen", "--std=hip", "--mode=basic",
+                               arg_seed.c_str(), arg_out.c_str()};
+        yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+        yarpgen::rand_val_gen = std::make_shared<yarpgen::RandValGen>(seed);
+        // mkdir for output dir
+        std::string mkdir_cmd = "mkdir -p " + out_dir;
+        (void)system(mkdir_cmd.c_str());
+        yarpgen::ParallelProgramGenerator gen;
+        gen.emit();
+        std::string func = readFile(out_dir + "/func.hip");
+        if (func.find("__shared__") != std::string::npos)
+            found = true;
+    }
+    if (!found) {
+        std::cerr << "FAIL: test_basic_mode_shared_scratch_appears - "
+                     "no __shared__ in 30 seeds\n";
+        std::exit(1);
+    }
+    std::cerr << "PASS: test_basic_mode_shared_scratch_appears\n";
+}
+
 void test_basic_mode_driver_hashes_all_threads() {
     yarpgen::Statistics::getInstance().reset();
     yarpgen::OptionParser::initOptions();
@@ -187,5 +217,8 @@ int main() {
 
     test_basic_mode_driver_hashes_all_threads();
     std::cout << "test_basic_mode_driver_hashes_all_threads PASSED" << std::endl;
+
+    test_basic_mode_shared_scratch_appears();
+    std::cout << "test_basic_mode_shared_scratch_appears PASSED" << std::endl;
     return 0;
 }

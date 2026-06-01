@@ -26,12 +26,9 @@ class ParallelProgramGenerator {
     std::shared_ptr<ScopeStmt> new_test;
 
     // Chosen at construction time, embedded as literals in generated code
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunused-private-field"
     size_t block_dim_x;
     size_t grid_dim_x;
     bool use_shared;   // true = emit __shared__ scratch buffer in kernel
-#pragma clang diagnostic pop
 };
 
 } // namespace yarpgen

@@ -36,6 +36,8 @@ set(LIB_SRCS
     "ir_value.h"
     "options.cpp"
     "options.h"
+    "parallel_program.cpp"
+    "parallel_program.h"
     "program.cpp"
     "program.h"
     "statistics.cpp"

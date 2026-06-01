@@ -134,6 +134,32 @@ void test_basic_mode_generates_parallel_kernel() {
     std::cerr << "PASS: test_basic_mode_generates_parallel_kernel\n";
 }
 
+void test_basic_mode_driver_hashes_all_threads() {
+    yarpgen::Statistics::getInstance().reset();
+    yarpgen::OptionParser::initOptions();
+    mkdir("/tmp/basic_driver_test", 0755);
+    const char *args[] = {"yarpgen", "--std=hip", "--mode=basic",
+                          "--seed=2", "--out-dir=/tmp/basic_driver_test"};
+    yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+    yarpgen::rand_val_gen = std::make_shared<yarpgen::RandValGen>(2);
+    yarpgen::ParallelProgramGenerator gen;
+    gen.emit();
+    std::string driver = readFile("/tmp/basic_driver_test/driver.hip");
+    if (driver.find("host_out") == std::string::npos) {
+        std::cerr << "FAIL: test_basic_mode_driver_hashes_all_threads - no host_out\n";
+        std::exit(1);
+    }
+    if (driver.find("test_kernel<<<") == std::string::npos) {
+        std::cerr << "FAIL: test_basic_mode_driver_hashes_all_threads - no kernel launch\n";
+        std::exit(1);
+    }
+    if (driver.find("hash(&seed, host_out") == std::string::npos) {
+        std::cerr << "FAIL: test_basic_mode_driver_hashes_all_threads - no hash loop\n";
+        std::exit(1);
+    }
+    std::cerr << "PASS: test_basic_mode_driver_hashes_all_threads\n";
+}
+
 int main() {
     rand_val_gen = std::make_shared<RandValGen>(0);
 
@@ -158,5 +184,8 @@ int main() {
 
     test_basic_mode_generates_parallel_kernel();
     std::cout << "test_basic_mode_generates_parallel_kernel PASSED" << std::endl;
+
+    test_basic_mode_driver_hashes_all_threads();
+    std::cout << "test_basic_mode_driver_hashes_all_threads PASSED" << std::endl;
     return 0;
 }

@@ -16,6 +16,10 @@
 
 using namespace yarpgen;
 
+// Size of the EMI dead[] array — keep in sync with EMI_DEAD_SIZE in
+// stmt.cpp and program.cpp.
+static constexpr int EMI_DEAD_SIZE = 8;
+
 ParallelProgramGenerator::ParallelProgramGenerator() {
     // Choose grid/block dimensions at generation time.
     // Embedded as literals so compiler can apply thread-count-specific optimisations.
@@ -89,8 +93,10 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
             continue;
         auto arr_type = std::static_pointer_cast<ArrayType>(arr->getType());
         stream << (emit_any ? ", " : "");
+        // Body references device arrays with a d_ prefix (see
+        // SubscriptExpr::emit HIP path), so the parameter must match.
         stream << "const " << arr_type->getBaseType()->getName(ctx)
-               << "* __restrict__ " << arr->getName(ctx);
+               << "* __restrict__ d_" << arr->getName(ctx);
         emit_any = true;
     }
     // Per-thread output array
@@ -140,39 +146,196 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
 }
 
 void ParallelProgramGenerator::emitDriver(std::shared_ptr<EmitCtx> ctx,
-                                           std::ostream &stream) {}
+                                           std::ostream &stream) {
+    Options &options = Options::getInstance();
+    size_t total_threads = block_dim_x * grid_dim_x;
+
+    // Headers and hash function
+    stream << "#include <stdio.h>\n";
+    stream << "#include <hip/hip_runtime.h>\n";
+    stream << "#include \"func.hip\"\n\n";
+
+    stream << "#define HIP_CHECK(call) do { \\\n";
+    stream << "    hipError_t err = call; \\\n";
+    stream << "    if (err != hipSuccess) { \\\n";
+    stream << "        printf(\"HIP error %d at %s:%d\\n\", err, __FILE__, __LINE__); \\\n";
+    stream << "        exit(1); \\\n";
+    stream << "    } \\\n";
+    stream << "} while(0)\n\n";
+
+    stream << "unsigned long long int seed = 0;\n";
+    stream << "void hash(unsigned long long int *seed, "
+              "unsigned long long int const v) {\n";
+    stream << "    *seed ^= v + 0x9e3779b9 + ((*seed) << 6) + ((*seed) >> 2);\n";
+    stream << "}\n\n";
+
+    // Declare input variables at global scope (init() sets them)
+    for (auto &var : ext_inp_sym_tbl->getVars()) {
+        if (!options.getAllowDeadData() && var->getIsDead())
+            continue;
+        auto init_val = std::make_shared<ConstantExpr>(var->getInitValue());
+        auto decl = std::make_shared<DeclStmt>(var, init_val);
+        decl->emit(ctx, stream);
+        stream << "\n";
+    }
+    // Declare input arrays at global scope
+    for (auto &arr : ext_inp_sym_tbl->getArrays()) {
+        if (!options.getAllowDeadData() && arr->getIsDead())
+            continue;
+        auto arr_type = std::static_pointer_cast<ArrayType>(arr->getType());
+        stream << arr_type->getBaseType()->getName(ctx) << " "
+               << arr->getName(ctx);
+        for (auto dim : arr_type->getDimensions())
+            stream << "[" << dim << "]";
+        stream << ";\n";
+    }
+    stream << "\n";
+
+    // init() — initialises input arrays
+    stream << "void init() {\n";
+    for (auto &arr : ext_inp_sym_tbl->getArrays()) {
+        if (!options.getAllowDeadData() && arr->getIsDead())
+            continue;
+        auto arr_type = std::static_pointer_cast<ArrayType>(arr->getType());
+        size_t idx = 0;
+        std::string offset = "    ";
+        for (auto dim : arr_type->getDimensions()) {
+            stream << offset << "for (size_t i_" << idx << " = 0; i_"
+                   << idx << " < " << dim << "; ++i_" << idx << ")\n";
+            offset += "    ";
+            ++idx;
+        }
+        stream << offset << arr->getName(ctx);
+        for (size_t i = 0; i < idx; ++i)
+            stream << "[i_" << i << "]";
+        stream << " = ";
+        auto init_val =
+            std::make_shared<ConstantExpr>(arr->getInitValues(true));
+        init_val->emit(ctx, stream);
+        stream << ";\n";
+    }
+    stream << "}\n\n";
+
+    // main()
+    stream << "int main(int argc, char *argv[]) {\n";
+    stream << "    init();\n\n";
+
+    // Per-thread output array on device
+    stream << "    // Per-thread output array\n";
+    stream << "    unsigned long long int* d_out;\n";
+    stream << "    HIP_CHECK(hipMalloc(&d_out, " << total_threads
+           << " * sizeof(unsigned long long int)));\n\n";
+
+    // Input arrays on device
+    for (auto &arr : ext_inp_sym_tbl->getArrays()) {
+        if (!options.getAllowDeadData() && arr->getIsDead())
+            continue;
+        auto arr_type = std::static_pointer_cast<ArrayType>(arr->getType());
+        size_t total_size = 1;
+        for (auto d : arr_type->getDimensions())
+            total_size *= d;
+        const std::string base_type = arr_type->getBaseType()->getName(ctx);
+        const std::string arr_name = arr->getName(ctx);
+        stream << "    " << base_type << "* d_" << arr_name << ";\n";
+        stream << "    HIP_CHECK(hipMalloc(&d_" << arr_name << ", "
+               << total_size << " * sizeof(" << base_type << ")));\n";
+        stream << "    HIP_CHECK(hipMemcpy(d_" << arr_name << ", " << arr_name
+               << ", " << total_size << " * sizeof(" << base_type
+               << "), hipMemcpyHostToDevice));\n";
+    }
+
+    // EMI dead[] if needed
+    if (options.hasAnyEMIMode()) {
+        stream << "    int host_dead[" << EMI_DEAD_SIZE << "];\n";
+        stream << "    for (int _j = 0; _j < " << EMI_DEAD_SIZE
+               << "; _j++) host_dead[_j] = _j;\n";
+        stream << "    int* d_dead;\n";
+        stream << "    HIP_CHECK(hipMalloc(&d_dead, " << EMI_DEAD_SIZE
+               << " * sizeof(int)));\n";
+        stream << "    HIP_CHECK(hipMemcpy(d_dead, host_dead, " << EMI_DEAD_SIZE
+               << " * sizeof(int), hipMemcpyHostToDevice));\n";
+    }
+    stream << "\n";
+
+    // Kernel launch with embedded dimension literals
+    stream << "    // Launch with embedded literals — compiler can specialise\n";
+    stream << "    test_kernel<<<" << grid_dim_x << ", " << block_dim_x << ">>>(";
+    bool emit_any = false;
+    for (auto &var : ext_inp_sym_tbl->getVars()) {
+        if (!options.getAllowDeadData() && var->getIsDead())
+            continue;
+        stream << (emit_any ? ", " : "") << var->getName(ctx);
+        emit_any = true;
+    }
+    for (auto &arr : ext_inp_sym_tbl->getArrays()) {
+        if (!options.getAllowDeadData() && arr->getIsDead())
+            continue;
+        stream << (emit_any ? ", " : "") << "d_" << arr->getName(ctx);
+        emit_any = true;
+    }
+    stream << (emit_any ? ", " : "") << "d_out";
+    if (options.hasAnyEMIMode())
+        stream << ", d_dead";
+    stream << ");\n";
+    stream << "    HIP_CHECK(hipDeviceSynchronize());\n\n";
+
+    // Copy out[] back and hash in index order
+    stream << "    unsigned long long int host_out[" << total_threads << "];\n";
+    stream << "    HIP_CHECK(hipMemcpy(host_out, d_out, " << total_threads
+           << " * sizeof(unsigned long long int), hipMemcpyDeviceToHost));\n";
+    stream << "    for (size_t _i = 0; _i < " << total_threads
+           << "; ++_i) hash(&seed, host_out[_i]);\n\n";
+
+    // Cleanup
+    stream << "    HIP_CHECK(hipFree(d_out));\n";
+    for (auto &arr : ext_inp_sym_tbl->getArrays()) {
+        if (!options.getAllowDeadData() && arr->getIsDead())
+            continue;
+        stream << "    HIP_CHECK(hipFree(d_" << arr->getName(ctx) << "));\n";
+    }
+    if (options.hasAnyEMIMode())
+        stream << "    HIP_CHECK(hipFree(d_dead));\n";
+    stream << "\n    printf(\"%llu\\n\", seed);\n";
+    stream << "    return 0;\n";
+    stream << "}\n";
+}
 
 void ParallelProgramGenerator::emit() {
     Options &options = Options::getInstance();
     auto emit_ctx = std::make_shared<EmitCtx>();
 
-    std::ofstream out_file;
     std::string out_dir = options.getOutDir() + "/";
-
-    auto open_file = [&out_file, &out_dir](std::string file_name) {
-        out_file.open(out_dir + file_name);
+    std::ofstream out_file;
+    auto open_file = [&out_file, &out_dir](const std::string &name) {
+        out_file.open(out_dir + name);
         if (!out_file)
-            ERROR(std::string("Can't open file ") + file_name);
+            ERROR(std::string("Can't open file ") + name);
     };
 
-    // init.h: extern declarations for input/output scalars, consumed by the
-    // driver and pulled into the kernel translation unit via #include.
+    // init.h — extern declarations for input vars and arrays. The kernel
+    // translation unit pulls these in via #include; the driver provides the
+    // real definitions. Output vars are thread-local in the kernel, so they
+    // are intentionally NOT declared here.
     open_file("init.h");
     for (auto &var : ext_inp_sym_tbl->getVars()) {
         if (!options.getAllowDeadData() && var->getIsDead())
             continue;
-        out_file << "extern " << var->getType()->getName(emit_ctx) << " "
-                 << var->getName(emit_ctx) << ";\n";
+        out_file << "extern " << var->getType()->getName(emit_ctx)
+                 << " " << var->getName(emit_ctx) << ";\n";
     }
-    for (auto &var : ext_out_sym_tbl->getVars()) {
-        if (!options.getAllowDeadData() && var->getIsDead())
+    for (auto &arr : ext_inp_sym_tbl->getArrays()) {
+        if (!options.getAllowDeadData() && arr->getIsDead())
             continue;
-        out_file << "extern " << var->getType()->getName(emit_ctx) << " "
-                 << var->getName(emit_ctx) << ";\n";
+        auto arr_type = std::static_pointer_cast<ArrayType>(arr->getType());
+        out_file << "extern " << arr_type->getBaseType()->getName(emit_ctx)
+                 << " " << arr->getName(emit_ctx);
+        for (auto dim : arr_type->getDimensions())
+            out_file << "[" << dim << "]";
+        out_file << ";\n";
     }
     out_file.close();
 
-    // func.hip: the __global__ kernel.
+    // func.hip — kernel
     open_file("func.hip");
     out_file << "/*\n";
     options.dump(out_file);
@@ -180,7 +343,7 @@ void ParallelProgramGenerator::emit() {
     emitKernel(emit_ctx, out_file);
     out_file.close();
 
-    // driver.hip: host harness (Task 6).
+    // driver.hip — host harness
     open_file("driver.hip");
     emitDriver(emit_ctx, out_file);
     out_file.close();

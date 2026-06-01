@@ -525,11 +525,16 @@ void OptionParser::parseAllowUBInDC(std::string allow_ub_in_dc_str) {
 }
 
 void OptionParser::parseHIPMode(std::string mode_str) {
-    // initOptions() calls every action with its default value ("").
-    // Empty string means no mode was selected — skip without error.
-    if (mode_str.empty())
-        return;
     Options &options = Options::getInstance();
+    // initOptions() calls every action with its default value ("").
+    // Empty string means no mode was selected — clear any previously set modes
+    // so re-initialisation between tests starts clean.
+    if (mode_str.empty()) {
+        // Reset hip_modes to empty on re-initialisation
+        // (Options singleton persists across test runs in the same process)
+        options.clearHIPModes();
+        return;
+    }
     if (mode_str == "simple-sync")
         options.addHIPMode(HIPMode::SIMPLE_SYNC);
     else if (mode_str == "emi-dead")

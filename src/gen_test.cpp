@@ -19,6 +19,7 @@ limitations under the License.
 
 #include "context.h"
 #include "options.h"
+#include "parallel_program.h"
 #include "program.h"
 #include "statistics.h"
 #include "stmt.h"
@@ -102,6 +103,35 @@ void test_emi_live_mutates_expressions() {
     std::cerr << "PASS: test_emi_live_mutates_expressions\n";
 }
 
+void test_basic_mode_generates_parallel_kernel() {
+    yarpgen::Statistics::getInstance().reset();
+    yarpgen::OptionParser::initOptions();
+    mkdir("/tmp/basic_kernel_test", 0755);
+    const char *args[] = {"yarpgen", "--std=hip", "--mode=basic",
+                          "--seed=1", "--out-dir=/tmp/basic_kernel_test"};
+    yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+    // Re-seed the global RNG using the parsed --seed value, mirroring main().
+    yarpgen::rand_val_gen =
+        std::make_shared<yarpgen::RandValGen>(yarpgen::Options::getInstance().getSeed());
+    // Call directly (dispatch wired in Task 7)
+    yarpgen::ParallelProgramGenerator gen;
+    gen.emit();
+    std::string func = readFile("/tmp/basic_kernel_test/func.hip");
+    if (func.find("__global__") == std::string::npos) {
+        std::cerr << "FAIL: no __global__ in func.hip\n"; std::exit(1);
+    }
+    if (func.find("tlinear") == std::string::npos) {
+        std::cerr << "FAIL: no tlinear in func.hip\n"; std::exit(1);
+    }
+    if (func.find("out[tlinear]") == std::string::npos) {
+        std::cerr << "FAIL: no out[tlinear] in func.hip\n"; std::exit(1);
+    }
+    if (func.find("hip_hash") == std::string::npos) {
+        std::cerr << "FAIL: no hip_hash in func.hip\n"; std::exit(1);
+    }
+    std::cerr << "PASS: test_basic_mode_generates_parallel_kernel\n";
+}
+
 int main() {
     rand_val_gen = std::make_shared<RandValGen>(0);
 
@@ -123,5 +153,8 @@ int main() {
 
     test_emi_live_mutates_expressions();
     std::cout << "test_emi_live_mutates_expressions PASSED" << std::endl;
+
+    test_basic_mode_generates_parallel_kernel();
+    std::cout << "test_basic_mode_generates_parallel_kernel PASSED" << std::endl;
     return 0;
 }

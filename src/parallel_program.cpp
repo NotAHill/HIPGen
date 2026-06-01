@@ -28,7 +28,7 @@ ParallelProgramGenerator::ParallelProgramGenerator() {
 
     block_dim_x = rand_val_gen->getRandId(gen_pol->block_dim_x_distr);
     grid_dim_x  = rand_val_gen->getRandId(gen_pol->grid_dim_x_distr);
-    use_shared  = false;  // set properly in Task 8
+    use_shared  = rand_val_gen->getRandId(gen_pol->shared_var_prob);
 
     // Phase 1: generate program structure (same as ProgramGenerator)
     new_test = ScopeStmt::generateStructure(gen_ctx);
@@ -133,6 +133,13 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
     ctx->setHIPKernel(false);
 
     // --- Hash output vars into per-thread slot ---
+
+    // Optional __shared__ scratch buffer
+    if (use_shared) {
+        stream << "\n    // __shared__ scratch: race-free (each thread owns _shmem[threadIdx.x])\n";
+        stream << "    __shared__ unsigned long long int _shmem[" << block_dim_x << "];\n";
+    }
+
     stream << "\n    // Aggregate thread result into out[tlinear]\n";
     stream << "    unsigned long long int _t = 0ULL;\n";
     for (auto &var : ext_out_sym_tbl->getVars()) {
@@ -141,7 +148,15 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
         stream << "    hip_hash(&_t, (unsigned long long int)"
                << var->getName(ctx) << ");\n";
     }
-    stream << "    out[tlinear] = _t;\n";
+
+    if (use_shared) {
+        stream << "    _shmem[threadIdx.x] = _t;\n";
+        stream << "    __syncthreads();\n";
+        // Read back own slot — same value as _t, but compiler cannot statically prove it
+        stream << "    out[tlinear] = _shmem[threadIdx.x];\n";
+    } else {
+        stream << "    out[tlinear] = _t;\n";
+    }
     stream << "}\n";
 }
 

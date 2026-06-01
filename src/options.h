@@ -186,6 +186,7 @@ class Options {
         return hasHIPMode(HIPMode::BASIC);
     }
     const std::vector<HIPMode>& getHIPModes() const { return hip_modes; }
+    void clearHIPModes() { hip_modes.clear(); }
 
     void dump(std::ostream &stream);
 

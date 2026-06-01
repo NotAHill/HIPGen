@@ -42,12 +42,15 @@ static std::string readFile(const std::string &path) {
 }
 
 void test_simple_sync_emits_barriers() {
+    yarpgen::Statistics::getInstance().reset();
     yarpgen::OptionParser::initOptions();
     mkdir("/tmp/sync_test", 0755);
     // Use = syntax since yarpgen uses --option=value style
     const char *args[] = {"yarpgen", "--std=hip", "--mode=simple-sync",
                           "--seed=1", "--out-dir=/tmp/sync_test"};
     yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+    yarpgen::rand_val_gen =
+        std::make_shared<yarpgen::RandValGen>(yarpgen::Options::getInstance().getSeed());
     yarpgen::ProgramGenerator gen;
     gen.emit();
     std::string content = readFile("/tmp/sync_test/func.hip");
@@ -60,6 +63,7 @@ void test_simple_sync_emits_barriers() {
 }
 
 void test_emi_dead_inserts_real_blocks() {
+    yarpgen::Statistics::getInstance().reset();
     yarpgen::OptionParser::initOptions();
     // Ensure the output directory exists — yarpgen does not create it.
     mkdir("/tmp/emi_dead_test", 0755);
@@ -80,14 +84,12 @@ void test_emi_dead_inserts_real_blocks() {
 }
 
 void test_emi_live_mutates_expressions() {
+    yarpgen::Statistics::getInstance().reset();
     yarpgen::OptionParser::initOptions();
     mkdir("/tmp/emi_live_test", 0755);
     const char *args[] = {"yarpgen", "--std=hip", "--mode=emi-live",
                           "--seed=123", "--out-dir=/tmp/emi_live_test"};
     yarpgen::OptionParser::parse(5, const_cast<char**>(args));
-    // Reset the Statistics singleton so the stmt budget is not exhausted from
-    // previous test runs in this process.
-    yarpgen::Statistics::getInstance().reset();
     yarpgen::rand_val_gen =
         std::make_shared<yarpgen::RandValGen>(yarpgen::Options::getInstance().getSeed());
     yarpgen::ProgramGenerator gen;

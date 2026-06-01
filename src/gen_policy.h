@@ -212,6 +212,14 @@ class GenPolicy {
     std::vector<Probability<bool>> emi_live_stmt_distr;  // true = wrap stmt with dead[]-guard
     std::vector<Probability<bool>> emi_live_expr_distr;  // true = wrap expr with identity op
 
+    // Parallel mode (BASIC, BARRIER, etc.) distributions.
+    // block_dim_x is always a multiple of 32 (warp-aligned).
+    // grid_dim_x is the number of thread blocks.
+    // shared_var_prob controls __shared__ scratch buffer generation in BASIC mode.
+    std::vector<Probability<size_t>> block_dim_x_distr; // values: 32, 64, 128, 256, 512
+    std::vector<Probability<size_t>> grid_dim_x_distr;  // values: 1..16
+    std::vector<Probability<bool>>   shared_var_prob;   // true = emit __shared__ scratch
+
   private:
     template <typename T>
     void uniformProbFromMax(std::vector<Probability<T>> &distr, size_t max_num,

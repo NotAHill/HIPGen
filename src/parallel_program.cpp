@@ -89,9 +89,16 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
                                            std::ostream &stream) {
     Options &options = Options::getInstance();
 
+    bool is_barrier = options.hasHIPMode(HIPMode::BARRIER_BLOCK) ||
+                      options.hasHIPMode(HIPMode::BARRIER_WARP);
+    bool is_warp    = options.hasHIPMode(HIPMode::BARRIER_WARP);
+
     stream << "#include \"init.h\"\n";
     stream << "#include <hip/hip_runtime.h>\n";
     stream << "#include <algorithm>\n\n";
+
+    if (is_warp)
+        stream << "#define WARP_SIZE 32\n\n";
 
     // __device__ hash for use inside the kernel
     stream << "__device__ __forceinline__ void hip_hash("
@@ -127,6 +134,10 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
     stream << (emit_any ? ", " : "");
     stream << "unsigned long long int* __restrict__ out";
 
+    // Barrier permutation array
+    if (is_barrier)
+        stream << ", const unsigned int* __restrict__ perms";
+
     // EMI dead[] if any EMI mode active
     if (options.hasAnyEMIMode())
         stream << ", const int* dead";
@@ -136,6 +147,22 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
     // --- Thread index ---
     stream << "    const int tlinear = (int)blockIdx.x * " << block_dim_x
            << " + (int)threadIdx.x;\n\n";
+
+    // --- Barrier prologue ---
+    if (is_barrier) {
+        // Shared array A uniformly initialised — prevents barrier divergence
+        stream << "    __shared__ unsigned int A[" << block_dim_x << "];\n";
+        stream << "    A[threadIdx.x] = 1u;\n";
+        stream << "    __syncthreads();\n\n";
+        // Initial A_offset from a random permutation row (literal chosen at gen time)
+        size_t rnd0 = rand_val_gen->getRandValue(
+            static_cast<size_t>(0), barrier_d - 1);
+        stream << "    unsigned int A_offset = perms["
+               << rnd0 << " * " << block_dim_x << " + threadIdx.x];\n\n";
+        // Set EmitCtx fields so StmtBlock::emit can use them for sync points
+        ctx->setBarrierBlockDim(block_dim_x);
+        ctx->setBarrierD(barrier_d);
+    }
 
     // --- Declare output variables as thread-local ---
     // IMPORTANT: do NOT call ctx->addHIPOutputVar — output vars are local
@@ -172,6 +199,11 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
         stream << "    hip_hash(&_t, (unsigned long long int)"
                << var->getName(ctx) << ");\n";
     }
+
+    // Keep the barrier shared array "live" by folding it into the hash
+    if (is_barrier)
+        stream << "    hip_hash(&_t, (unsigned long long int)"
+                  "A[A_offset % " << block_dim_x << "]);\n";
 
     if (use_shared) {
         stream << "    _shmem[threadIdx.x] = _t;\n";

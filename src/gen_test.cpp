@@ -282,7 +282,7 @@ void test_barrier_warp_emits_syncwarp() {
         yarpgen::ParallelProgramGenerator gen;
         gen.emit();
         std::string func = readFile(out_dir + "/func.hip");
-        if (func.find("__syncwarp(0xFFFFFFFF)") != std::string::npos &&
+        if (func.find("__syncwarp()") != std::string::npos &&
             func.find("A_offset = perms[") != std::string::npos)
             found = true;
     }

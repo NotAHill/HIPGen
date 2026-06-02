@@ -156,7 +156,7 @@ void StmtBlock::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
             if (do_barrier_block)
                 stream << offset << "__syncthreads();\n";
             else
-                stream << offset << "__syncwarp(0xFFFFFFFF);\n";
+                stream << offset << "__syncwarp();\n";
             stream << offset << "A_offset = perms["
                    << rnd_i << " * " << Wlinear << " + threadIdx.x];\n";
         }

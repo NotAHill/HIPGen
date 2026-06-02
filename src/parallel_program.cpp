@@ -30,10 +30,10 @@ ParallelProgramGenerator::ParallelProgramGenerator() {
     grid_dim_x  = rand_val_gen->getRandId(gen_pol->grid_dim_x_distr);
     use_shared  = rand_val_gen->getRandId(gen_pol->shared_var_prob);
 
-    // For barrier-warp: fixed 32-thread blocks (one warp, NVIDIA-compatible)
+    // For barrier-warp: one-warp blocks; size from --warp-size (default 32)
     Options &options = Options::getInstance();
     if (options.hasHIPMode(HIPMode::BARRIER_WARP))
-        block_dim_x = 32;
+        block_dim_x = options.getWarpSize();
 
     // Generate permutation arrays for barrier modes
     if (options.hasHIPMode(HIPMode::BARRIER_BLOCK) ||
@@ -98,7 +98,7 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
     stream << "#include <algorithm>\n\n";
 
     if (is_warp)
-        stream << "#define WARP_SIZE 32\n\n";
+        stream << "#define WARP_SIZE " << block_dim_x << "\n\n";
 
     // __device__ hash for use inside the kernel
     stream << "__device__ __forceinline__ void hip_hash("

@@ -101,6 +101,7 @@ class OptionParser {
     static void parseMutationSeed(std::string mutation_seed_str);
     static void parseAllowUBInDC(std::string allow_ub_in_dc_str);
     static void parseHIPMode(std::string mode_str);
+    static void parseWarpSize(std::string val);
 };
 
 class Options {
@@ -185,10 +186,17 @@ class Options {
     bool isParallelMode() const {
         return hasHIPMode(HIPMode::BASIC) ||
                hasHIPMode(HIPMode::BARRIER_BLOCK) ||
-               hasHIPMode(HIPMode::BARRIER_WARP);
+               hasHIPMode(HIPMode::BARRIER_WARP) ||
+               hasHIPMode(HIPMode::ATOMIC_SECTION) ||
+               hasHIPMode(HIPMode::ATOMIC_REDUCTION);
     }
     const std::vector<HIPMode>& getHIPModes() const { return hip_modes; }
     void clearHIPModes() { hip_modes.clear(); }
+
+    // Warp/wavefront size for barrier-warp mode.
+    // Default 32 (RDNA2/3, NVIDIA). Use 64 for AMD GCN/CDNA targets.
+    void setWarpSize(size_t val) { warp_size = val; }
+    size_t getWarpSize() const { return warp_size; }
 
     void dump(std::ostream &stream);
 
@@ -234,5 +242,6 @@ class Options {
     OptionLevel allow_ub_in_dc;
 
     std::vector<HIPMode> hip_modes;
+    size_t warp_size{32};   // 32 for RDNA2/3 and NVIDIA; 64 for AMD GCN/CDNA
 };
 } // namespace yarpgen

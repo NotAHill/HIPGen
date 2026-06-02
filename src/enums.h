@@ -164,6 +164,7 @@ enum class OptionKind {
     MUTATION_SEED,
     UB_IN_DC,
     HIP_MODE,
+    WARP_SIZE,
     MAX_OPTION_ID
 };
 
@@ -224,6 +225,8 @@ enum class HIPMode {
     BASIC,            // multi-thread, independent per-thread computation
     BARRIER_BLOCK,    // multi-thread, __syncthreads() barrier communication
     BARRIER_WARP,     // multi-thread, __syncwarp() warp-level communication
+    ATOMIC_SECTION,   // multi-thread, atomic counter conditional sections
+    ATOMIC_REDUCTION, // multi-thread, atomic commutative reductions
     MAX_HIP_MODE,
 };
 

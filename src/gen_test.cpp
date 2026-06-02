@@ -282,7 +282,7 @@ void test_barrier_warp_emits_syncwarp() {
         yarpgen::ParallelProgramGenerator gen;
         gen.emit();
         std::string func = readFile(out_dir + "/func.hip");
-        if (func.find("__syncwarp(0xFFFFFFFF)") != std::string::npos &&
+        if (func.find("__syncwarp()") != std::string::npos &&
             func.find("A_offset = perms[") != std::string::npos)
             found = true;
     }
@@ -290,6 +290,98 @@ void test_barrier_warp_emits_syncwarp() {
         std::cerr << "FAIL: test_barrier_warp_emits_syncwarp\n"; std::exit(1);
     }
     std::cerr << "PASS: test_barrier_warp_emits_syncwarp\n";
+}
+
+void test_atomic_reduction_emits_constructs() {
+    bool found = false;
+    for (int seed = 1; seed <= 20 && !found; ++seed) {
+        yarpgen::Statistics::getInstance().reset();
+        yarpgen::OptionParser::initOptions();
+        std::string out_dir = "/tmp/atomic_red_emit_" + std::to_string(seed);
+        std::string arg_seed = "--seed=" + std::to_string(seed);
+        std::string arg_out  = "--out-dir=" + out_dir;
+        const char *args[] = {"yarpgen", "--std=hip", "--mode=atomic-reduction",
+                               arg_seed.c_str(), arg_out.c_str()};
+        yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+        yarpgen::rand_val_gen = std::make_shared<yarpgen::RandValGen>(seed);
+        (void)system(("mkdir -p " + out_dir).c_str());
+        yarpgen::ParallelProgramGenerator gen;
+        gen.emit();
+        std::string func = readFile(out_dir + "/func.hip");
+        if (func.find("atomicAdd((unsigned int*)&_r[") != std::string::npos ||
+            func.find("atomicMin((unsigned int*)&_r[") != std::string::npos ||
+            func.find("atomicMax((unsigned int*)&_r[") != std::string::npos)
+            found = true;
+    }
+    if (!found) {
+        std::cerr << "FAIL: test_atomic_reduction_emits_constructs\n"; std::exit(1);
+    }
+    std::cerr << "PASS: test_atomic_reduction_emits_constructs\n";
+}
+
+void test_atomic_section_emits_constructs() {
+    bool found = false;
+    for (int seed = 1; seed <= 20 && !found; ++seed) {
+        yarpgen::Statistics::getInstance().reset();
+        yarpgen::OptionParser::initOptions();
+        std::string out_dir = "/tmp/atomic_sec_emit_" + std::to_string(seed);
+        std::string arg_seed = "--seed=" + std::to_string(seed);
+        std::string arg_out  = "--out-dir=" + out_dir;
+        const char *args[] = {"yarpgen", "--std=hip", "--mode=atomic-section",
+                               arg_seed.c_str(), arg_out.c_str()};
+        yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+        yarpgen::rand_val_gen = std::make_shared<yarpgen::RandValGen>(seed);
+        (void)system(("mkdir -p " + out_dir).c_str());
+        yarpgen::ParallelProgramGenerator gen;
+        gen.emit();
+        std::string func = readFile(out_dir + "/func.hip");
+        if (func.find("atomicAdd((unsigned int*)&_counters[") != std::string::npos)
+            found = true;
+    }
+    if (!found) {
+        std::cerr << "FAIL: test_atomic_section_emits_constructs\n"; std::exit(1);
+    }
+    std::cerr << "PASS: test_atomic_section_emits_constructs\n";
+}
+
+void test_atomic_reduction_kernel_structure() {
+    yarpgen::Statistics::getInstance().reset();
+    yarpgen::OptionParser::initOptions();
+    const char *args[] = {"yarpgen", "--std=hip", "--mode=atomic-reduction",
+                          "--seed=1", "--out-dir=/tmp/atomic_red_test"};
+    yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+    yarpgen::rand_val_gen = std::make_shared<yarpgen::RandValGen>(1);
+    (void)system("mkdir -p /tmp/atomic_red_test");
+    yarpgen::ParallelProgramGenerator gen;
+    gen.emit();
+    std::string func = readFile("/tmp/atomic_red_test/func.hip");
+    if (func.find("__shared__ volatile unsigned int _r[") == std::string::npos) {
+        std::cerr << "FAIL: atomic-reduction kernel missing _r array\n"; std::exit(1);
+    }
+    if (func.find("_total") == std::string::npos) {
+        std::cerr << "FAIL: atomic-reduction kernel missing _total\n"; std::exit(1);
+    }
+    std::cerr << "PASS: test_atomic_reduction_kernel_structure\n";
+}
+
+void test_atomic_section_kernel_structure() {
+    yarpgen::Statistics::getInstance().reset();
+    yarpgen::OptionParser::initOptions();
+    const char *args[] = {"yarpgen", "--std=hip", "--mode=atomic-section",
+                          "--seed=1", "--out-dir=/tmp/atomic_sec_test"};
+    yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+    yarpgen::rand_val_gen = std::make_shared<yarpgen::RandValGen>(1);
+    (void)system("mkdir -p /tmp/atomic_sec_test");
+    yarpgen::ParallelProgramGenerator gen;
+    gen.emit();
+    std::string func = readFile("/tmp/atomic_sec_test/func.hip");
+    if (func.find("__shared__ volatile unsigned int _counters[") == std::string::npos) {
+        std::cerr << "FAIL: atomic-section kernel missing _counters\n"; std::exit(1);
+    }
+    if (func.find("_specials") == std::string::npos) {
+        std::cerr << "FAIL: atomic-section kernel missing _specials\n"; std::exit(1);
+    }
+    std::cerr << "PASS: test_atomic_section_kernel_structure\n";
 }
 
 int main() {
@@ -334,5 +426,17 @@ int main() {
 
     test_barrier_warp_emits_syncwarp();
     std::cout << "test_barrier_warp_emits_syncwarp PASSED" << std::endl;
+
+    test_atomic_reduction_kernel_structure();
+    std::cout << "test_atomic_reduction_kernel_structure PASSED" << std::endl;
+
+    test_atomic_section_kernel_structure();
+    std::cout << "test_atomic_section_kernel_structure PASSED" << std::endl;
+
+    test_atomic_reduction_emits_constructs();
+    std::cout << "test_atomic_reduction_emits_constructs PASSED" << std::endl;
+
+    test_atomic_section_emits_constructs();
+    std::cout << "test_atomic_section_emits_constructs PASSED" << std::endl;
     return 0;
 }

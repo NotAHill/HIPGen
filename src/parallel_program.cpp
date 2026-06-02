@@ -30,10 +30,10 @@ ParallelProgramGenerator::ParallelProgramGenerator() {
     grid_dim_x  = rand_val_gen->getRandId(gen_pol->grid_dim_x_distr);
     use_shared  = rand_val_gen->getRandId(gen_pol->shared_var_prob);
 
-    // For barrier-warp: fixed 32-thread blocks (one warp, NVIDIA-compatible)
+    // For barrier-warp: one-warp blocks; size from --warp-size (default 32)
     Options &options = Options::getInstance();
     if (options.hasHIPMode(HIPMode::BARRIER_WARP))
-        block_dim_x = 32;
+        block_dim_x = options.getWarpSize();
 
     // Generate permutation arrays for barrier modes
     if (options.hasHIPMode(HIPMode::BARRIER_BLOCK) ||
@@ -53,6 +53,14 @@ ParallelProgramGenerator::ParallelProgramGenerator() {
             }
         }
     }
+
+    // Choose atomic mode counts (embedded as literals in generated code)
+    if (options.hasHIPMode(HIPMode::ATOMIC_REDUCTION))
+        atomic_num_reductions = rand_val_gen->getRandValue(
+            static_cast<size_t>(1), static_cast<size_t>(5));
+    if (options.hasHIPMode(HIPMode::ATOMIC_SECTION))
+        atomic_num_pairs = rand_val_gen->getRandValue(
+            static_cast<size_t>(1), static_cast<size_t>(5));
 
     // Phase 1: generate program structure (same as ProgramGenerator)
     new_test = ScopeStmt::generateStructure(gen_ctx);
@@ -92,13 +100,15 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
     bool is_barrier = options.hasHIPMode(HIPMode::BARRIER_BLOCK) ||
                       options.hasHIPMode(HIPMode::BARRIER_WARP);
     bool is_warp    = options.hasHIPMode(HIPMode::BARRIER_WARP);
+    bool is_atomic_red = options.hasHIPMode(HIPMode::ATOMIC_REDUCTION);
+    bool is_atomic_sec = options.hasHIPMode(HIPMode::ATOMIC_SECTION);
 
     stream << "#include \"init.h\"\n";
     stream << "#include <hip/hip_runtime.h>\n";
     stream << "#include <algorithm>\n\n";
 
     if (is_warp)
-        stream << "#define WARP_SIZE 32\n\n";
+        stream << "#define WARP_SIZE " << block_dim_x << "\n\n";
 
     // __device__ hash for use inside the kernel
     stream << "__device__ __forceinline__ void hip_hash("
@@ -164,6 +174,33 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
         ctx->setBarrierD(barrier_d);
     }
 
+    // --- Atomic prologue ---
+    if (is_atomic_red) {
+        stream << "    __shared__ volatile unsigned int _r["
+               << atomic_num_reductions << "];\n";
+        stream << "    unsigned int _total = 0u;\n";
+        stream << "    if (threadIdx.x == 0) {\n";
+        stream << "        for (unsigned int _i = 0; _i < "
+               << atomic_num_reductions << "; ++_i) _r[_i] = 0u;\n";
+        stream << "    }\n";
+        stream << "    __syncthreads();\n\n";
+        ctx->setAtomicNumReductions(atomic_num_reductions);
+    }
+    if (is_atomic_sec) {
+        stream << "    __shared__ volatile unsigned int _counters["
+               << atomic_num_pairs << "];\n";
+        stream << "    __shared__ volatile unsigned int _specials["
+               << atomic_num_pairs << "];\n";
+        stream << "    if (threadIdx.x == 0) {\n";
+        stream << "        for (unsigned int _i = 0; _i < "
+               << atomic_num_pairs << "; ++_i) {\n";
+        stream << "            _counters[_i] = 0u; _specials[_i] = 0u;\n";
+        stream << "        }\n";
+        stream << "    }\n";
+        stream << "    __syncthreads();\n\n";
+        ctx->setAtomicNumSections(atomic_num_pairs);
+    }
+
     // --- Declare output variables as thread-local ---
     // IMPORTANT: do NOT call ctx->addHIPOutputVar — output vars are local
     // and must emit as plain names (no *d_ dereferencing)
@@ -204,6 +241,19 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
     if (is_barrier)
         stream << "    hip_hash(&_t, (unsigned long long int)"
                   "A[A_offset % " << block_dim_x << "]);\n";
+
+    // --- Atomic epilogue ---
+    if (is_atomic_red)
+        stream << "    if (threadIdx.x == 0) "
+                  "hip_hash(&_t, (unsigned long long int)_total);\n";
+
+    if (is_atomic_sec) {
+        stream << "    if (threadIdx.x == 0) {\n";
+        for (size_t i = 0; i < atomic_num_pairs; ++i)
+            stream << "        hip_hash(&_t, (unsigned long long int)_specials["
+                   << i << "]);\n";
+        stream << "    }\n";
+    }
 
     if (use_shared) {
         stream << "    _shmem[threadIdx.x] = _t;\n";

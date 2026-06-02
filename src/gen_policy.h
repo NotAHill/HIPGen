@@ -224,6 +224,10 @@ class GenPolicy {
     std::vector<Probability<bool>> barrier_sync_prob;  // true = insert sync point after stmt
     size_t barrier_d_val;  // number of permutations d (CLsmith used 10)
 
+    // Atomic mode distributions
+    std::vector<Probability<bool>> atomic_reduction_prob; // true = emit a reduction triple
+    std::vector<Probability<bool>> atomic_section_prob;   // true = emit an atomic section
+
   private:
     template <typename T>
     void uniformProbFromMax(std::vector<Probability<T>> &distr, size_t max_num,

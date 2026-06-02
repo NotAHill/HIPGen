@@ -292,6 +292,46 @@ void test_barrier_warp_emits_syncwarp() {
     std::cerr << "PASS: test_barrier_warp_emits_syncwarp\n";
 }
 
+void test_atomic_reduction_kernel_structure() {
+    yarpgen::Statistics::getInstance().reset();
+    yarpgen::OptionParser::initOptions();
+    const char *args[] = {"yarpgen", "--std=hip", "--mode=atomic-reduction",
+                          "--seed=1", "--out-dir=/tmp/atomic_red_test"};
+    yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+    yarpgen::rand_val_gen = std::make_shared<yarpgen::RandValGen>(1);
+    (void)system("mkdir -p /tmp/atomic_red_test");
+    yarpgen::ParallelProgramGenerator gen;
+    gen.emit();
+    std::string func = readFile("/tmp/atomic_red_test/func.hip");
+    if (func.find("__shared__ volatile unsigned int _r[") == std::string::npos) {
+        std::cerr << "FAIL: atomic-reduction kernel missing _r array\n"; std::exit(1);
+    }
+    if (func.find("_total") == std::string::npos) {
+        std::cerr << "FAIL: atomic-reduction kernel missing _total\n"; std::exit(1);
+    }
+    std::cerr << "PASS: test_atomic_reduction_kernel_structure\n";
+}
+
+void test_atomic_section_kernel_structure() {
+    yarpgen::Statistics::getInstance().reset();
+    yarpgen::OptionParser::initOptions();
+    const char *args[] = {"yarpgen", "--std=hip", "--mode=atomic-section",
+                          "--seed=1", "--out-dir=/tmp/atomic_sec_test"};
+    yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+    yarpgen::rand_val_gen = std::make_shared<yarpgen::RandValGen>(1);
+    (void)system("mkdir -p /tmp/atomic_sec_test");
+    yarpgen::ParallelProgramGenerator gen;
+    gen.emit();
+    std::string func = readFile("/tmp/atomic_sec_test/func.hip");
+    if (func.find("__shared__ volatile unsigned int _counters[") == std::string::npos) {
+        std::cerr << "FAIL: atomic-section kernel missing _counters\n"; std::exit(1);
+    }
+    if (func.find("_specials") == std::string::npos) {
+        std::cerr << "FAIL: atomic-section kernel missing _specials\n"; std::exit(1);
+    }
+    std::cerr << "PASS: test_atomic_section_kernel_structure\n";
+}
+
 int main() {
     rand_val_gen = std::make_shared<RandValGen>(0);
 
@@ -334,5 +374,11 @@ int main() {
 
     test_barrier_warp_emits_syncwarp();
     std::cout << "test_barrier_warp_emits_syncwarp PASSED" << std::endl;
+
+    test_atomic_reduction_kernel_structure();
+    std::cout << "test_atomic_reduction_kernel_structure PASSED" << std::endl;
+
+    test_atomic_section_kernel_structure();
+    std::cout << "test_atomic_section_kernel_structure PASSED" << std::endl;
     return 0;
 }

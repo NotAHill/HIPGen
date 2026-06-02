@@ -46,6 +46,13 @@ icx         | icpx                | icx               | -fPIC -mcmodel=large -w 
 dpcpp       | clang++             | clang             | -fsycl -w                                                   | -march=
 ispc        | ispc-proxy          | ispc-proxy        | -woff --pic --mcmodel=large                                 | --target=
 hipcc       | hipcc               | hipcc             | -fPIC -mcmodel=large -w                                     | --offload-arch=
+# HIP cross-compiler specs (for future run_gen.py integration)
+# hipcc_amd: AMD ROCm compiler targeting RDNA3 (gfx1100)
+hipcc_amd    | hipcc               | hipcc             | -fPIC -mcmodel=large -w                                     | --offload-arch=
+# hipcc_nvidia: HIP-on-CUDA targeting Ampere (sm_80); requires CUDA toolkit
+hipcc_nvidia | hipcc               | hipcc             | -fPIC -mcmodel=large -w --platform=nvidia                  | -arch=
+# clang_hip: upstream LLVM clang for HIP (not ROCm hipcc)
+clang_hip    | clang++             | clang++           | -x hip -fPIC -mcmodel=large -w                              | --offload-arch=
 
 Testing sets:
 # Set name - codename for testing set
@@ -139,6 +146,13 @@ ispc_avx512skx-i16x32_opt | ispc   | -O2       | avx512skx-i16x32 | skx
 # HIP testing
 hipcc_no_opt     | hipcc     | -O0       |                |
 hipcc_opt        | hipcc     | -O3       |                |
+
+# Cross-compiler testing sets — uncomment to use with run_gen.py when hardware is available
+#hipcc_amd_no_opt    | hipcc_amd    | -O0 | gfx1100 |
+#hipcc_amd_opt       | hipcc_amd    | -O3 | gfx1100 |
+#hipcc_nvidia_no_opt | hipcc_nvidia | -O0 | sm_80   |
+#hipcc_nvidia_opt    | hipcc_nvidia | -O3 | sm_80   |
+#clang_hip_opt       | clang_hip    | -O3 | gfx1100 |
 
 Options for statistics' capture:
 #Spec name  | Arguments

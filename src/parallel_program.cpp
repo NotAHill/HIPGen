@@ -54,6 +54,14 @@ ParallelProgramGenerator::ParallelProgramGenerator() {
         }
     }
 
+    // Choose atomic mode counts (embedded as literals in generated code)
+    if (options.hasHIPMode(HIPMode::ATOMIC_REDUCTION))
+        atomic_num_reductions = rand_val_gen->getRandValue(
+            static_cast<size_t>(1), static_cast<size_t>(5));
+    if (options.hasHIPMode(HIPMode::ATOMIC_SECTION))
+        atomic_num_pairs = rand_val_gen->getRandValue(
+            static_cast<size_t>(1), static_cast<size_t>(5));
+
     // Phase 1: generate program structure (same as ProgramGenerator)
     new_test = ScopeStmt::generateStructure(gen_ctx);
 

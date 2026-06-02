@@ -447,6 +447,10 @@ GenPolicy::GenPolicy() {
     // Barrier mode defaults
     barrier_sync_prob = {{false, 80}, {true, 20}};  // ~20% chance per statement
     barrier_d_val = 10;                              // 10 permutations (CLsmith default)
+
+    // Atomic mode defaults
+    atomic_reduction_prob = {{false, 85}, {true, 15}};  // ~15% per statement
+    atomic_section_prob   = {{false, 90}, {true, 10}};  // ~10% per statement
 }
 
 void GenPolicy::makeVectorizable() {

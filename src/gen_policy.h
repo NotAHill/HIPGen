@@ -220,6 +220,10 @@ class GenPolicy {
     std::vector<Probability<size_t>> grid_dim_x_distr;  // values: 1..16
     std::vector<Probability<bool>>   shared_var_prob;   // true = emit __shared__ scratch
 
+    // Barrier mode distributions
+    std::vector<Probability<bool>> barrier_sync_prob;  // true = insert sync point after stmt
+    size_t barrier_d_val;  // number of permutations d (CLsmith used 10)
+
   private:
     template <typename T>
     void uniformProbFromMax(std::vector<Probability<T>> &distr, size_t max_num,

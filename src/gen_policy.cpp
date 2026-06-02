@@ -443,6 +443,10 @@ GenPolicy::GenPolicy() {
                          {static_cast<size_t>(16), 10}};
     // shared_var_prob: 15% chance of emitting a __shared__ scratch buffer
     shared_var_prob = {{false, 85}, {true, 15}};
+
+    // Barrier mode defaults
+    barrier_sync_prob = {{false, 80}, {true, 20}};  // ~20% chance per statement
+    barrier_d_val = 10;                              // 10 permutations (CLsmith default)
 }
 
 void GenPolicy::makeVectorizable() {

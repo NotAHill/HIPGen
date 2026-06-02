@@ -236,6 +236,62 @@ void test_barrier_block_driver_has_perms() {
     std::cerr << "PASS: test_barrier_block_driver_has_perms\n";
 }
 
+void test_barrier_block_emits_sync_points() {
+    bool found = false;
+    for (int seed = 1; seed <= 20 && !found; ++seed) {
+        yarpgen::Statistics::getInstance().reset();
+        yarpgen::OptionParser::initOptions();
+        std::string out_dir = "/tmp/barrier_sync_" + std::to_string(seed);
+        std::string arg_seed = "--seed=" + std::to_string(seed);
+        std::string arg_out  = "--out-dir=" + out_dir;
+        const char *args[] = {"yarpgen", "--std=hip", "--mode=barrier-block",
+                               arg_seed.c_str(), arg_out.c_str()};
+        yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+        yarpgen::rand_val_gen = std::make_shared<yarpgen::RandValGen>(seed);
+        std::string mkdir_cmd = "mkdir -p " + out_dir;
+        (void)system(mkdir_cmd.c_str());
+        yarpgen::ParallelProgramGenerator gen;
+        gen.emit();
+        std::string func = readFile(out_dir + "/func.hip");
+        if (func.find("__syncthreads()") != std::string::npos &&
+            func.find("A_offset = perms[") != std::string::npos)
+            found = true;
+    }
+    if (!found) {
+        std::cerr << "FAIL: test_barrier_block_emits_sync_points - "
+                     "no sync point found in 20 seeds\n";
+        std::exit(1);
+    }
+    std::cerr << "PASS: test_barrier_block_emits_sync_points\n";
+}
+
+void test_barrier_warp_emits_syncwarp() {
+    bool found = false;
+    for (int seed = 1; seed <= 20 && !found; ++seed) {
+        yarpgen::Statistics::getInstance().reset();
+        yarpgen::OptionParser::initOptions();
+        std::string out_dir = "/tmp/barrier_warp_" + std::to_string(seed);
+        std::string arg_seed = "--seed=" + std::to_string(seed);
+        std::string arg_out  = "--out-dir=" + out_dir;
+        const char *args[] = {"yarpgen", "--std=hip", "--mode=barrier-warp",
+                               arg_seed.c_str(), arg_out.c_str()};
+        yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+        yarpgen::rand_val_gen = std::make_shared<yarpgen::RandValGen>(seed);
+        std::string mkdir_cmd = "mkdir -p " + out_dir;
+        (void)system(mkdir_cmd.c_str());
+        yarpgen::ParallelProgramGenerator gen;
+        gen.emit();
+        std::string func = readFile(out_dir + "/func.hip");
+        if (func.find("__syncwarp(0xFFFFFFFF)") != std::string::npos &&
+            func.find("A_offset = perms[") != std::string::npos)
+            found = true;
+    }
+    if (!found) {
+        std::cerr << "FAIL: test_barrier_warp_emits_syncwarp\n"; std::exit(1);
+    }
+    std::cerr << "PASS: test_barrier_warp_emits_syncwarp\n";
+}
+
 int main() {
     rand_val_gen = std::make_shared<RandValGen>(0);
 
@@ -272,5 +328,11 @@ int main() {
 
     test_barrier_block_driver_has_perms();
     std::cout << "test_barrier_block_driver_has_perms PASSED" << std::endl;
+
+    test_barrier_block_emits_sync_points();
+    std::cout << "test_barrier_block_emits_sync_points PASSED" << std::endl;
+
+    test_barrier_warp_emits_syncwarp();
+    std::cout << "test_barrier_warp_emits_syncwarp PASSED" << std::endl;
     return 0;
 }

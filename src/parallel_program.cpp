@@ -103,6 +103,12 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
                                            std::ostream &stream) {
     Options &options = Options::getInstance();
 
+    // Semaphore mode has a fixed, dedicated kernel structure — dispatch and return
+    if (options.hasHIPMode(HIPMode::SEMAPHORE)) {
+        emitSemaphoreKernel(ctx, stream);
+        return;
+    }
+
     bool is_barrier = options.hasHIPMode(HIPMode::BARRIER_BLOCK) ||
                       options.hasHIPMode(HIPMode::BARRIER_WARP);
     bool is_warp    = options.hasHIPMode(HIPMode::BARRIER_WARP);
@@ -504,5 +510,83 @@ void ParallelProgramGenerator::emit() {
 
 void ParallelProgramGenerator::emitSemaphoreKernel(
     std::shared_ptr<EmitCtx> ctx, std::ostream &stream) {
-    // Implemented in Task 3
+    Options &options = Options::getInstance();
+
+    stream << "#include \"init.h\"\n";
+    stream << "#include <hip/hip_runtime.h>\n";
+    stream << "#include <algorithm>\n\n";
+
+    // __device__ hash (same as other parallel kernels)
+    stream << "__device__ __forceinline__ void hip_hash("
+              "unsigned long long int* seed, unsigned long long int v) {\n";
+    stream << "    *seed ^= v + 0x9e3779b9ULL + ((*seed) << 6) + ((*seed) >> 2);\n";
+    stream << "}\n\n";
+
+    // Kernel declaration — always 2 threads, 1 block
+    stream << "__global__ void test_kernel(";
+    bool emit_any = false;
+    for (auto &var : ext_inp_sym_tbl->getVars()) {
+        if (!options.getAllowDeadData() && var->getIsDead()) continue;
+        stream << (emit_any ? ", " : "");
+        stream << var->getType()->getName(ctx) << " " << var->getName(ctx);
+        emit_any = true;
+    }
+    for (auto &arr : ext_inp_sym_tbl->getArrays()) {
+        if (!options.getAllowDeadData() && arr->getIsDead()) continue;
+        auto arr_type = std::static_pointer_cast<ArrayType>(arr->getType());
+        stream << (emit_any ? ", " : "");
+        // d_ prefix matches SubscriptExpr::emit HIP path
+        stream << "const " << arr_type->getBaseType()->getName(ctx)
+               << "* __restrict__ d_" << arr->getName(ctx);
+        emit_any = true;
+    }
+    stream << (emit_any ? ", " : "");
+    stream << "unsigned long long int* __restrict__ out";
+    if (options.hasAnyEMIMode())
+        stream << ", const int* dead";
+    stream << ") {\n";
+
+    // Thread-local output vars (NOT in hip_output_vars — emit as plain names)
+    for (auto &var : ext_out_sym_tbl->getVars()) {
+        if (!options.getAllowDeadData() && var->getIsDead()) continue;
+        auto init_val = std::make_shared<ConstantExpr>(var->getInitValue());
+        auto decl = std::make_shared<DeclStmt>(var, init_val);
+        decl->emit(ctx, stream, "    ");
+        stream << "\n";
+    }
+    stream << "\n";
+
+    // Semaphore flag: volatile prevents compiler from caching reads in registers
+    stream << "    __shared__ volatile unsigned int _flag;\n";
+    stream << "    if (threadIdx.x == 0) _flag = 0u;\n";
+    stream << "    __syncthreads();\n\n";
+
+    // Enable HIP kernel emit mode — set ONCE for both body emits
+    ctx->setHIPKernel(true);
+    ctx->setGenPolicy(std::make_shared<GenPolicy>());
+
+    // Thread 0: run body, signal thread 1, wait for acknowledgement
+    stream << "    if (threadIdx.x == 0) {\n";
+    new_test->emit(ctx, stream, "        ");
+    stream << "        atomicExch((unsigned int*)&_flag, 1u);\n";
+    stream << "        while (atomicAdd((unsigned int*)&_flag, 0u) != 0u) {}\n";
+    stream << "    } else {\n";
+    // Thread 1: wait for signal, run body, acknowledge
+    stream << "        while (atomicAdd((unsigned int*)&_flag, 0u) == 0u) {}\n";
+    new_test->emit(ctx, stream, "        ");
+    stream << "        atomicExch((unsigned int*)&_flag, 0u);\n";
+    stream << "    }\n";
+    stream << "    __syncthreads();\n\n";
+
+    ctx->setHIPKernel(false);
+
+    // Hash output vars into per-thread slot (out[0] for thread 0, out[1] for thread 1)
+    stream << "    unsigned long long int _t = 0ULL;\n";
+    for (auto &var : ext_out_sym_tbl->getVars()) {
+        if (!options.getAllowDeadData() && var->getIsDead()) continue;
+        stream << "    hip_hash(&_t, (unsigned long long int)"
+               << var->getName(ctx) << ");\n";
+    }
+    stream << "    out[threadIdx.x] = _t;\n";
+    stream << "}\n";
 }

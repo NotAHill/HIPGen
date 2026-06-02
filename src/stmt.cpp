@@ -121,6 +121,13 @@ void StmtBlock::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
                             ctx->getBarrierBlockDim() > 0;
     bool do_barrier = do_barrier_block || do_barrier_warp;
 
+    bool do_atomic_red = in_hip_kernel &&
+                         options.hasHIPMode(HIPMode::ATOMIC_REDUCTION) &&
+                         ctx->getAtomicNumReductions() > 0;
+    bool do_atomic_sec = in_hip_kernel &&
+                         options.hasHIPMode(HIPMode::ATOMIC_SECTION) &&
+                         ctx->getAtomicNumSections() > 0;
+
     for (const auto &stmt : stmts) {
         bool needs_newline = stmt->getKind() != IRNodeKind::LOOP_SEQ &&
                              stmt->getKind() != IRNodeKind::LOOP_NEST;
@@ -159,6 +166,39 @@ void StmtBlock::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
                 stream << offset << "__syncwarp();\n";
             stream << offset << "A_offset = perms["
                    << rnd_i << " * " << Wlinear << " + threadIdx.x];\n";
+        }
+
+        // atomic-reduction: scatter reduction triples through body
+        if (do_atomic_red &&
+            ctx->getAtomicReductionIdx() < ctx->getAtomicNumReductions() &&
+            rand_val_gen->getRandId(gen_pol->atomic_reduction_prob)) {
+            static const char* ops[] = {
+                "atomicAdd", "atomicMin", "atomicMax",
+                "atomicOr",  "atomicAnd", "atomicXor"};
+            size_t op_idx = rand_val_gen->getRandValue(
+                static_cast<size_t>(0), static_cast<size_t>(5));
+            size_t loc_idx = ctx->getAtomicReductionIdx();
+            ctx->advanceAtomicReductionIdx();
+            stream << offset << ops[op_idx]
+                   << "((unsigned int*)&_r[" << loc_idx
+                   << "], (unsigned int)(tlinear + 1u));\n";
+            stream << offset << "__syncthreads();\n";
+            stream << offset << "if (threadIdx.x == 0) { _total += _r["
+                   << loc_idx << "]; _r[" << loc_idx << "] = 0u; }\n";
+            stream << offset << "__syncthreads();\n";
+        }
+
+        // atomic-section: scatter conditional atomic sections through body
+        if (do_atomic_sec &&
+            ctx->getAtomicSectionIdx() < ctx->getAtomicNumSections() &&
+            rand_val_gen->getRandId(gen_pol->atomic_section_prob)) {
+            size_t pair_idx = ctx->getAtomicSectionIdx();
+            ctx->advanceAtomicSectionIdx();
+            stream << offset << "if (atomicAdd((unsigned int*)&_counters["
+                   << pair_idx << "], 1u) == 0u) {\n";
+            stream << offset << "    atomicAdd((unsigned int*)&_specials["
+                   << pair_idx << "], 1u);\n";
+            stream << offset << "}\n";
         }
     }
 }

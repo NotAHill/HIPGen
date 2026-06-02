@@ -30,6 +30,30 @@ ParallelProgramGenerator::ParallelProgramGenerator() {
     grid_dim_x  = rand_val_gen->getRandId(gen_pol->grid_dim_x_distr);
     use_shared  = rand_val_gen->getRandId(gen_pol->shared_var_prob);
 
+    // For barrier-warp: fixed 32-thread blocks (one warp, NVIDIA-compatible)
+    Options &options = Options::getInstance();
+    if (options.hasHIPMode(HIPMode::BARRIER_WARP))
+        block_dim_x = 32;
+
+    // Generate permutation arrays for barrier modes
+    if (options.hasHIPMode(HIPMode::BARRIER_BLOCK) ||
+        options.hasHIPMode(HIPMode::BARRIER_WARP)) {
+        barrier_d = gen_pol->barrier_d_val;
+        permutations.resize(barrier_d);
+        for (size_t i = 0; i < barrier_d; ++i) {
+            // Identity permutation {0, 1, ..., block_dim_x - 1}
+            permutations[i].resize(block_dim_x);
+            for (size_t j = 0; j < block_dim_x; ++j)
+                permutations[i][j] = static_cast<unsigned int>(j);
+            // Fisher-Yates shuffle using rand_val_gen
+            for (size_t j = block_dim_x - 1; j > 0; --j) {
+                size_t k = rand_val_gen->getRandValue(
+                    static_cast<size_t>(0), j);
+                std::swap(permutations[i][j], permutations[i][k]);
+            }
+        }
+    }
+
     // Phase 1: generate program structure (same as ProgramGenerator)
     new_test = ScopeStmt::generateStructure(gen_ctx);
 
@@ -65,9 +89,16 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
                                            std::ostream &stream) {
     Options &options = Options::getInstance();
 
+    bool is_barrier = options.hasHIPMode(HIPMode::BARRIER_BLOCK) ||
+                      options.hasHIPMode(HIPMode::BARRIER_WARP);
+    bool is_warp    = options.hasHIPMode(HIPMode::BARRIER_WARP);
+
     stream << "#include \"init.h\"\n";
     stream << "#include <hip/hip_runtime.h>\n";
     stream << "#include <algorithm>\n\n";
+
+    if (is_warp)
+        stream << "#define WARP_SIZE 32\n\n";
 
     // __device__ hash for use inside the kernel
     stream << "__device__ __forceinline__ void hip_hash("
@@ -103,6 +134,10 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
     stream << (emit_any ? ", " : "");
     stream << "unsigned long long int* __restrict__ out";
 
+    // Barrier permutation array
+    if (is_barrier)
+        stream << ", const unsigned int* __restrict__ perms";
+
     // EMI dead[] if any EMI mode active
     if (options.hasAnyEMIMode())
         stream << ", const int* dead";
@@ -112,6 +147,22 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
     // --- Thread index ---
     stream << "    const int tlinear = (int)blockIdx.x * " << block_dim_x
            << " + (int)threadIdx.x;\n\n";
+
+    // --- Barrier prologue ---
+    if (is_barrier) {
+        // Shared array A uniformly initialised — prevents barrier divergence
+        stream << "    __shared__ unsigned int A[" << block_dim_x << "];\n";
+        stream << "    A[threadIdx.x] = 1u;\n";
+        stream << "    __syncthreads();\n\n";
+        // Initial A_offset from a random permutation row (literal chosen at gen time)
+        size_t rnd0 = rand_val_gen->getRandValue(
+            static_cast<size_t>(0), barrier_d - 1);
+        stream << "    unsigned int A_offset = perms["
+               << rnd0 << " * " << block_dim_x << " + threadIdx.x];\n\n";
+        // Set EmitCtx fields so StmtBlock::emit can use them for sync points
+        ctx->setBarrierBlockDim(block_dim_x);
+        ctx->setBarrierD(barrier_d);
+    }
 
     // --- Declare output variables as thread-local ---
     // IMPORTANT: do NOT call ctx->addHIPOutputVar — output vars are local
@@ -149,6 +200,11 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
                << var->getName(ctx) << ");\n";
     }
 
+    // Keep the barrier shared array "live" by folding it into the hash
+    if (is_barrier)
+        stream << "    hip_hash(&_t, (unsigned long long int)"
+                  "A[A_offset % " << block_dim_x << "]);\n";
+
     if (use_shared) {
         stream << "    _shmem[threadIdx.x] = _t;\n";
         stream << "    __syncthreads();\n";
@@ -164,6 +220,8 @@ void ParallelProgramGenerator::emitDriver(std::shared_ptr<EmitCtx> ctx,
                                            std::ostream &stream) {
     Options &options = Options::getInstance();
     size_t total_threads = block_dim_x * grid_dim_x;
+    bool is_barrier = options.hasHIPMode(HIPMode::BARRIER_BLOCK) ||
+                      options.hasHIPMode(HIPMode::BARRIER_WARP);
 
     // Headers and hash function
     stream << "#include <stdio.h>\n";
@@ -235,6 +293,26 @@ void ParallelProgramGenerator::emitDriver(std::shared_ptr<EmitCtx> ctx,
     stream << "int main(int argc, char *argv[]) {\n";
     stream << "    init();\n\n";
 
+    // Permutation arrays for barrier mode
+    if (is_barrier) {
+        size_t perm_size = barrier_d * block_dim_x;
+        stream << "    // Permutation arrays for barrier mode (flat [d * Wlinear])\n";
+        stream << "    unsigned int host_perms[" << perm_size << "] = {";
+        for (size_t i = 0; i < barrier_d; ++i) {
+            for (size_t j = 0; j < block_dim_x; ++j) {
+                if (i > 0 || j > 0) stream << ", ";
+                stream << permutations[i][j] << "u";
+            }
+        }
+        stream << "};\n";
+        stream << "    unsigned int* d_perms;\n";
+        stream << "    HIP_CHECK(hipMalloc(&d_perms, " << perm_size
+               << " * sizeof(unsigned int)));\n";
+        stream << "    HIP_CHECK(hipMemcpy(d_perms, host_perms, "
+               << perm_size << " * sizeof(unsigned int), "
+               << "hipMemcpyHostToDevice));\n\n";
+    }
+
     // Per-thread output array on device
     stream << "    // Per-thread output array\n";
     stream << "    unsigned long long int* d_out;\n";
@@ -289,6 +367,8 @@ void ParallelProgramGenerator::emitDriver(std::shared_ptr<EmitCtx> ctx,
         emit_any = true;
     }
     stream << (emit_any ? ", " : "") << "d_out";
+    if (is_barrier)
+        stream << ", d_perms";
     if (options.hasAnyEMIMode())
         stream << ", d_dead";
     stream << ");\n";
@@ -310,6 +390,8 @@ void ParallelProgramGenerator::emitDriver(std::shared_ptr<EmitCtx> ctx,
     }
     if (options.hasAnyEMIMode())
         stream << "    HIP_CHECK(hipFree(d_dead));\n";
+    if (is_barrier)
+        stream << "    HIP_CHECK(hipFree(d_perms));\n";
     stream << "\n    printf(\"%llu\\n\", seed);\n";
     stream << "    return 0;\n";
     stream << "}\n";

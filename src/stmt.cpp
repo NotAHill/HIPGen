@@ -111,13 +111,21 @@ void StmtBlock::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
     bool do_simple_sync = in_hip_kernel && options.hasHIPMode(HIPMode::SIMPLE_SYNC);
     bool do_emi_live    = in_hip_kernel && options.hasHIPMode(HIPMode::EMI_LIVE);
 
+    // Barrier mode: getBarrierBlockDim() > 0 only when set by emitKernel.
+    // This prevents sync emission outside barrier-mode kernels.
+    bool do_barrier_block = in_hip_kernel &&
+                            options.hasHIPMode(HIPMode::BARRIER_BLOCK) &&
+                            ctx->getBarrierBlockDim() > 0;
+    bool do_barrier_warp  = in_hip_kernel &&
+                            options.hasHIPMode(HIPMode::BARRIER_WARP) &&
+                            ctx->getBarrierBlockDim() > 0;
+    bool do_barrier = do_barrier_block || do_barrier_warp;
+
     for (const auto &stmt : stmts) {
         bool needs_newline = stmt->getKind() != IRNodeKind::LOOP_SEQ &&
                              stmt->getKind() != IRNodeKind::LOOP_NEST;
 
-        // EMI live: wrap live statement with always-true dead[]-guard.
-        // dead[rnd1] != dead[rnd2] is always true when rnd1 > rnd2 (since dead[j]=j)
-        // but the compiler cannot resolve this statically — dead[] is a runtime param.
+        // EMI live: wrap live statement with always-true dead[]-guard
         bool wrap_live = do_emi_live &&
                          rand_val_gen->getRandId(gen_pol->emi_live_stmt_distr);
         if (wrap_live) {
@@ -129,7 +137,6 @@ void StmtBlock::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
             stream << offset << "}\n";
         } else {
             stmt->emit(ctx, stream, offset);
-            // TODO: will that work if we have suffix?
             if (needs_newline) stream << "\n";
         }
 
@@ -139,6 +146,19 @@ void StmtBlock::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
                 stream << offset << "__syncthreads();\n";
             if (rand_val_gen->getRandId(gen_pol->sync_warp_distr))
                 stream << offset << "__syncwarp();\n";
+        }
+
+        // barrier mode: probabilistically insert sync point + A_offset reset
+        if (do_barrier && rand_val_gen->getRandId(gen_pol->barrier_sync_prob)) {
+            size_t rnd_i = rand_val_gen->getRandValue(
+                static_cast<size_t>(0), ctx->getBarrierD() - 1);
+            size_t Wlinear = ctx->getBarrierBlockDim();
+            if (do_barrier_block)
+                stream << offset << "__syncthreads();\n";
+            else
+                stream << offset << "__syncwarp(0xFFFFFFFF);\n";
+            stream << offset << "A_offset = perms["
+                   << rnd_i << " * " << Wlinear << " + threadIdx.x];\n";
         }
     }
 }

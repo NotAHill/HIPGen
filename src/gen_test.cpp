@@ -190,6 +190,108 @@ void test_basic_mode_driver_hashes_all_threads() {
     std::cerr << "PASS: test_basic_mode_driver_hashes_all_threads\n";
 }
 
+void test_barrier_block_kernel_structure() {
+    yarpgen::Statistics::getInstance().reset();
+    yarpgen::OptionParser::initOptions();
+    const char *args[] = {"yarpgen", "--std=hip", "--mode=barrier-block",
+                          "--seed=1", "--out-dir=/tmp/barrier_block_test"};
+    yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+    yarpgen::rand_val_gen = std::make_shared<yarpgen::RandValGen>(1);
+    (void)system("mkdir -p /tmp/barrier_block_test");
+    yarpgen::ParallelProgramGenerator gen;
+    gen.emit();
+    std::string func = readFile("/tmp/barrier_block_test/func.hip");
+    if (func.find("__shared__ unsigned int A[") == std::string::npos) {
+        std::cerr << "FAIL: barrier-block kernel missing shared A array\n"; std::exit(1);
+    }
+    if (func.find("A_offset") == std::string::npos) {
+        std::cerr << "FAIL: barrier-block kernel missing A_offset\n"; std::exit(1);
+    }
+    if (func.find("const unsigned int* __restrict__ perms") == std::string::npos) {
+        std::cerr << "FAIL: barrier-block kernel missing perms parameter\n"; std::exit(1);
+    }
+    std::cerr << "PASS: test_barrier_block_kernel_structure\n";
+}
+
+void test_barrier_block_driver_has_perms() {
+    yarpgen::Statistics::getInstance().reset();
+    yarpgen::OptionParser::initOptions();
+    const char *args[] = {"yarpgen", "--std=hip", "--mode=barrier-block",
+                          "--seed=2", "--out-dir=/tmp/barrier_driver_test"};
+    yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+    yarpgen::rand_val_gen = std::make_shared<yarpgen::RandValGen>(2);
+    (void)system("mkdir -p /tmp/barrier_driver_test");
+    yarpgen::ParallelProgramGenerator gen;
+    gen.emit();
+    std::string driver = readFile("/tmp/barrier_driver_test/driver.hip");
+    if (driver.find("host_perms") == std::string::npos) {
+        std::cerr << "FAIL: barrier driver missing host_perms\n"; std::exit(1);
+    }
+    if (driver.find("d_perms") == std::string::npos) {
+        std::cerr << "FAIL: barrier driver missing d_perms\n"; std::exit(1);
+    }
+    if (driver.find(", d_perms") == std::string::npos) {
+        std::cerr << "FAIL: barrier driver missing d_perms in kernel call\n"; std::exit(1);
+    }
+    std::cerr << "PASS: test_barrier_block_driver_has_perms\n";
+}
+
+void test_barrier_block_emits_sync_points() {
+    bool found = false;
+    for (int seed = 1; seed <= 20 && !found; ++seed) {
+        yarpgen::Statistics::getInstance().reset();
+        yarpgen::OptionParser::initOptions();
+        std::string out_dir = "/tmp/barrier_sync_" + std::to_string(seed);
+        std::string arg_seed = "--seed=" + std::to_string(seed);
+        std::string arg_out  = "--out-dir=" + out_dir;
+        const char *args[] = {"yarpgen", "--std=hip", "--mode=barrier-block",
+                               arg_seed.c_str(), arg_out.c_str()};
+        yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+        yarpgen::rand_val_gen = std::make_shared<yarpgen::RandValGen>(seed);
+        std::string mkdir_cmd = "mkdir -p " + out_dir;
+        (void)system(mkdir_cmd.c_str());
+        yarpgen::ParallelProgramGenerator gen;
+        gen.emit();
+        std::string func = readFile(out_dir + "/func.hip");
+        if (func.find("__syncthreads()") != std::string::npos &&
+            func.find("A_offset = perms[") != std::string::npos)
+            found = true;
+    }
+    if (!found) {
+        std::cerr << "FAIL: test_barrier_block_emits_sync_points - "
+                     "no sync point found in 20 seeds\n";
+        std::exit(1);
+    }
+    std::cerr << "PASS: test_barrier_block_emits_sync_points\n";
+}
+
+void test_barrier_warp_emits_syncwarp() {
+    bool found = false;
+    for (int seed = 1; seed <= 20 && !found; ++seed) {
+        yarpgen::Statistics::getInstance().reset();
+        yarpgen::OptionParser::initOptions();
+        std::string out_dir = "/tmp/barrier_warp_" + std::to_string(seed);
+        std::string arg_seed = "--seed=" + std::to_string(seed);
+        std::string arg_out  = "--out-dir=" + out_dir;
+        const char *args[] = {"yarpgen", "--std=hip", "--mode=barrier-warp",
+                               arg_seed.c_str(), arg_out.c_str()};
+        yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+        yarpgen::rand_val_gen = std::make_shared<yarpgen::RandValGen>(seed);
+        std::string mkdir_cmd = "mkdir -p " + out_dir;
+        (void)system(mkdir_cmd.c_str());
+        yarpgen::ParallelProgramGenerator gen;
+        gen.emit();
+        std::string func = readFile(out_dir + "/func.hip");
+        if (func.find("__syncwarp(0xFFFFFFFF)") != std::string::npos &&
+            func.find("A_offset = perms[") != std::string::npos)
+            found = true;
+    }
+    if (!found) {
+        std::cerr << "FAIL: test_barrier_warp_emits_syncwarp\n"; std::exit(1);
+    }
+    std::cerr << "PASS: test_barrier_warp_emits_syncwarp\n";
+}
+
 int main() {
     rand_val_gen = std::make_shared<RandValGen>(0);
 
@@ -220,5 +322,17 @@ int main() {
 
     test_basic_mode_shared_scratch_appears();
     std::cout << "test_basic_mode_shared_scratch_appears PASSED" << std::endl;
+
+    test_barrier_block_kernel_structure();
+    std::cout << "test_barrier_block_kernel_structure PASSED" << std::endl;
+
+    test_barrier_block_driver_has_perms();
+    std::cout << "test_barrier_block_driver_has_perms PASSED" << std::endl;
+
+    test_barrier_block_emits_sync_points();
+    std::cout << "test_barrier_block_emits_sync_points PASSED" << std::endl;
+
+    test_barrier_warp_emits_syncwarp();
+    std::cout << "test_barrier_warp_emits_syncwarp PASSED" << std::endl;
     return 0;
 }

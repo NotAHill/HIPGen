@@ -186,7 +186,9 @@ class Options {
     bool isParallelMode() const {
         return hasHIPMode(HIPMode::BASIC) ||
                hasHIPMode(HIPMode::BARRIER_BLOCK) ||
-               hasHIPMode(HIPMode::BARRIER_WARP);
+               hasHIPMode(HIPMode::BARRIER_WARP) ||
+               hasHIPMode(HIPMode::ATOMIC_SECTION) ||
+               hasHIPMode(HIPMode::ATOMIC_REDUCTION);
     }
     const std::vector<HIPMode>& getHIPModes() const { return hip_modes; }
     void clearHIPModes() { hip_modes.clear(); }

@@ -183,7 +183,9 @@ class Options {
     }
     // Returns true if any active mode requires ParallelProgramGenerator
     bool isParallelMode() const {
-        return hasHIPMode(HIPMode::BASIC);
+        return hasHIPMode(HIPMode::BASIC) ||
+               hasHIPMode(HIPMode::BARRIER_BLOCK) ||
+               hasHIPMode(HIPMode::BARRIER_WARP);
     }
     const std::vector<HIPMode>& getHIPModes() const { return hip_modes; }
     void clearHIPModes() { hip_modes.clear(); }

@@ -222,6 +222,8 @@ enum class HIPMode {
     EMI_DEAD,
     EMI_LIVE,
     BASIC,            // multi-thread, independent per-thread computation
+    BARRIER_BLOCK,    // multi-thread, __syncthreads() barrier communication
+    BARRIER_WARP,     // multi-thread, __syncwarp() warp-level communication
     MAX_HIP_MODE,
 };
 

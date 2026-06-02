@@ -288,6 +288,18 @@ class EmitCtx {
     void setBarrierD(size_t d) { barrier_d_emit = d; }
     size_t getBarrierD() const { return barrier_d_emit; }
 
+    // Atomic reduction emission state — index counts from 0 up to num
+    void setAtomicNumReductions(size_t n) { atomic_num_reductions = n; atomic_reduction_idx = 0; }
+    size_t getAtomicNumReductions() const { return atomic_num_reductions; }
+    size_t getAtomicReductionIdx() const { return atomic_reduction_idx; }
+    void advanceAtomicReductionIdx() { ++atomic_reduction_idx; }
+
+    // Atomic section emission state
+    void setAtomicNumSections(size_t n) { atomic_num_sections = n; atomic_section_idx = 0; }
+    size_t getAtomicNumSections() const { return atomic_num_sections; }
+    size_t getAtomicSectionIdx() const { return atomic_section_idx; }
+    void advanceAtomicSectionIdx() { ++atomic_section_idx; }
+
   private:
     std::shared_ptr<EmitPolicy> emit_policy;
     bool ispc_types;
@@ -298,5 +310,9 @@ class EmitCtx {
     std::shared_ptr<GenPolicy> gen_policy;  // null unless explicitly set by HIP emit path
     size_t barrier_block_dim{0};  // block_dim_x for barrier; 0 = not in barrier mode
     size_t barrier_d_emit{0};     // permutation count for barrier sync emission
+    size_t atomic_num_reductions{0};
+    size_t atomic_reduction_idx{0};
+    size_t atomic_num_sections{0};
+    size_t atomic_section_idx{0};
 };
 } // namespace yarpgen

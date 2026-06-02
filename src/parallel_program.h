@@ -34,6 +34,10 @@ class ParallelProgramGenerator {
     // Barrier mode state (populated when BARRIER_BLOCK or BARRIER_WARP active)
     size_t barrier_d{0};
     std::vector<std::vector<unsigned int>> permutations;  // [barrier_d][block_dim_x]
+
+    // Atomic mode state (chosen at construction)
+    [[maybe_unused]] size_t atomic_num_reductions{0};  // for ATOMIC_REDUCTION
+    [[maybe_unused]] size_t atomic_num_pairs{0};        // for ATOMIC_SECTION (counter/special pairs)
 };
 
 } // namespace yarpgen

@@ -7,6 +7,7 @@
 
 #include "stmt.h"
 #include <memory>
+#include <vector>
 
 namespace yarpgen {
 
@@ -29,6 +30,10 @@ class ParallelProgramGenerator {
     size_t block_dim_x;
     size_t grid_dim_x;
     bool use_shared;   // true = emit __shared__ scratch buffer in kernel
+
+    // Barrier mode state (populated when BARRIER_BLOCK or BARRIER_WARP active)
+    [[maybe_unused]] size_t barrier_d{0};
+    std::vector<std::vector<unsigned int>> permutations;  // [barrier_d][block_dim_x]
 };
 
 } // namespace yarpgen

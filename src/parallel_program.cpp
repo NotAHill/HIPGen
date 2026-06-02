@@ -100,6 +100,8 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
     bool is_barrier = options.hasHIPMode(HIPMode::BARRIER_BLOCK) ||
                       options.hasHIPMode(HIPMode::BARRIER_WARP);
     bool is_warp    = options.hasHIPMode(HIPMode::BARRIER_WARP);
+    bool is_atomic_red = options.hasHIPMode(HIPMode::ATOMIC_REDUCTION);
+    bool is_atomic_sec = options.hasHIPMode(HIPMode::ATOMIC_SECTION);
 
     stream << "#include \"init.h\"\n";
     stream << "#include <hip/hip_runtime.h>\n";
@@ -172,6 +174,33 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
         ctx->setBarrierD(barrier_d);
     }
 
+    // --- Atomic prologue ---
+    if (is_atomic_red) {
+        stream << "    __shared__ volatile unsigned int _r["
+               << atomic_num_reductions << "];\n";
+        stream << "    unsigned int _total = 0u;\n";
+        stream << "    if (threadIdx.x == 0) {\n";
+        stream << "        for (unsigned int _i = 0; _i < "
+               << atomic_num_reductions << "; ++_i) _r[_i] = 0u;\n";
+        stream << "    }\n";
+        stream << "    __syncthreads();\n\n";
+        ctx->setAtomicNumReductions(atomic_num_reductions);
+    }
+    if (is_atomic_sec) {
+        stream << "    __shared__ volatile unsigned int _counters["
+               << atomic_num_pairs << "];\n";
+        stream << "    __shared__ volatile unsigned int _specials["
+               << atomic_num_pairs << "];\n";
+        stream << "    if (threadIdx.x == 0) {\n";
+        stream << "        for (unsigned int _i = 0; _i < "
+               << atomic_num_pairs << "; ++_i) {\n";
+        stream << "            _counters[_i] = 0u; _specials[_i] = 0u;\n";
+        stream << "        }\n";
+        stream << "    }\n";
+        stream << "    __syncthreads();\n\n";
+        ctx->setAtomicNumSections(atomic_num_pairs);
+    }
+
     // --- Declare output variables as thread-local ---
     // IMPORTANT: do NOT call ctx->addHIPOutputVar — output vars are local
     // and must emit as plain names (no *d_ dereferencing)
@@ -212,6 +241,19 @@ void ParallelProgramGenerator::emitKernel(std::shared_ptr<EmitCtx> ctx,
     if (is_barrier)
         stream << "    hip_hash(&_t, (unsigned long long int)"
                   "A[A_offset % " << block_dim_x << "]);\n";
+
+    // --- Atomic epilogue ---
+    if (is_atomic_red)
+        stream << "    if (threadIdx.x == 0) "
+                  "hip_hash(&_t, (unsigned long long int)_total);\n";
+
+    if (is_atomic_sec) {
+        stream << "    if (threadIdx.x == 0) {\n";
+        for (size_t i = 0; i < atomic_num_pairs; ++i)
+            stream << "        hip_hash(&_t, (unsigned long long int)_specials["
+                   << i << "]);\n";
+        stream << "    }\n";
+    }
 
     if (use_shared) {
         stream << "    _shmem[threadIdx.x] = _t;\n";

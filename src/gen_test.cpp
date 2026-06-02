@@ -190,6 +190,29 @@ void test_basic_mode_driver_hashes_all_threads() {
     std::cerr << "PASS: test_basic_mode_driver_hashes_all_threads\n";
 }
 
+void test_barrier_block_kernel_structure() {
+    yarpgen::Statistics::getInstance().reset();
+    yarpgen::OptionParser::initOptions();
+    const char *args[] = {"yarpgen", "--std=hip", "--mode=barrier-block",
+                          "--seed=1", "--out-dir=/tmp/barrier_block_test"};
+    yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+    yarpgen::rand_val_gen = std::make_shared<yarpgen::RandValGen>(1);
+    (void)system("mkdir -p /tmp/barrier_block_test");
+    yarpgen::ParallelProgramGenerator gen;
+    gen.emit();
+    std::string func = readFile("/tmp/barrier_block_test/func.hip");
+    if (func.find("__shared__ unsigned int A[") == std::string::npos) {
+        std::cerr << "FAIL: barrier-block kernel missing shared A array\n"; std::exit(1);
+    }
+    if (func.find("A_offset") == std::string::npos) {
+        std::cerr << "FAIL: barrier-block kernel missing A_offset\n"; std::exit(1);
+    }
+    if (func.find("const unsigned int* __restrict__ perms") == std::string::npos) {
+        std::cerr << "FAIL: barrier-block kernel missing perms parameter\n"; std::exit(1);
+    }
+    std::cerr << "PASS: test_barrier_block_kernel_structure\n";
+}
+
 int main() {
     rand_val_gen = std::make_shared<RandValGen>(0);
 
@@ -220,5 +243,8 @@ int main() {
 
     test_basic_mode_shared_scratch_appears();
     std::cout << "test_basic_mode_shared_scratch_appears PASSED" << std::endl;
+
+    test_barrier_block_kernel_structure();
+    std::cout << "test_barrier_block_kernel_structure PASSED" << std::endl;
     return 0;
 }

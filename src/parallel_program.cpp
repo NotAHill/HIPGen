@@ -220,6 +220,8 @@ void ParallelProgramGenerator::emitDriver(std::shared_ptr<EmitCtx> ctx,
                                            std::ostream &stream) {
     Options &options = Options::getInstance();
     size_t total_threads = block_dim_x * grid_dim_x;
+    bool is_barrier = options.hasHIPMode(HIPMode::BARRIER_BLOCK) ||
+                      options.hasHIPMode(HIPMode::BARRIER_WARP);
 
     // Headers and hash function
     stream << "#include <stdio.h>\n";
@@ -291,6 +293,26 @@ void ParallelProgramGenerator::emitDriver(std::shared_ptr<EmitCtx> ctx,
     stream << "int main(int argc, char *argv[]) {\n";
     stream << "    init();\n\n";
 
+    // Permutation arrays for barrier mode
+    if (is_barrier) {
+        size_t perm_size = barrier_d * block_dim_x;
+        stream << "    // Permutation arrays for barrier mode (flat [d * Wlinear])\n";
+        stream << "    unsigned int host_perms[" << perm_size << "] = {";
+        for (size_t i = 0; i < barrier_d; ++i) {
+            for (size_t j = 0; j < block_dim_x; ++j) {
+                if (i > 0 || j > 0) stream << ", ";
+                stream << permutations[i][j] << "u";
+            }
+        }
+        stream << "};\n";
+        stream << "    unsigned int* d_perms;\n";
+        stream << "    HIP_CHECK(hipMalloc(&d_perms, " << perm_size
+               << " * sizeof(unsigned int)));\n";
+        stream << "    HIP_CHECK(hipMemcpy(d_perms, host_perms, "
+               << perm_size << " * sizeof(unsigned int), "
+               << "hipMemcpyHostToDevice));\n\n";
+    }
+
     // Per-thread output array on device
     stream << "    // Per-thread output array\n";
     stream << "    unsigned long long int* d_out;\n";
@@ -345,6 +367,8 @@ void ParallelProgramGenerator::emitDriver(std::shared_ptr<EmitCtx> ctx,
         emit_any = true;
     }
     stream << (emit_any ? ", " : "") << "d_out";
+    if (is_barrier)
+        stream << ", d_perms";
     if (options.hasAnyEMIMode())
         stream << ", d_dead";
     stream << ");\n";
@@ -366,6 +390,8 @@ void ParallelProgramGenerator::emitDriver(std::shared_ptr<EmitCtx> ctx,
     }
     if (options.hasAnyEMIMode())
         stream << "    HIP_CHECK(hipFree(d_dead));\n";
+    if (is_barrier)
+        stream << "    HIP_CHECK(hipFree(d_perms));\n";
     stream << "\n    printf(\"%llu\\n\", seed);\n";
     stream << "    return 0;\n";
     stream << "}\n";

@@ -213,6 +213,29 @@ void test_barrier_block_kernel_structure() {
     std::cerr << "PASS: test_barrier_block_kernel_structure\n";
 }
 
+void test_barrier_block_driver_has_perms() {
+    yarpgen::Statistics::getInstance().reset();
+    yarpgen::OptionParser::initOptions();
+    const char *args[] = {"yarpgen", "--std=hip", "--mode=barrier-block",
+                          "--seed=2", "--out-dir=/tmp/barrier_driver_test"};
+    yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+    yarpgen::rand_val_gen = std::make_shared<yarpgen::RandValGen>(2);
+    (void)system("mkdir -p /tmp/barrier_driver_test");
+    yarpgen::ParallelProgramGenerator gen;
+    gen.emit();
+    std::string driver = readFile("/tmp/barrier_driver_test/driver.hip");
+    if (driver.find("host_perms") == std::string::npos) {
+        std::cerr << "FAIL: barrier driver missing host_perms\n"; std::exit(1);
+    }
+    if (driver.find("d_perms") == std::string::npos) {
+        std::cerr << "FAIL: barrier driver missing d_perms\n"; std::exit(1);
+    }
+    if (driver.find(", d_perms") == std::string::npos) {
+        std::cerr << "FAIL: barrier driver missing d_perms in kernel call\n"; std::exit(1);
+    }
+    std::cerr << "PASS: test_barrier_block_driver_has_perms\n";
+}
+
 int main() {
     rand_val_gen = std::make_shared<RandValGen>(0);
 
@@ -246,5 +269,8 @@ int main() {
 
     test_barrier_block_kernel_structure();
     std::cout << "test_barrier_block_kernel_structure PASSED" << std::endl;
+
+    test_barrier_block_driver_has_perms();
+    std::cout << "test_barrier_block_driver_has_perms PASSED" << std::endl;
     return 0;
 }

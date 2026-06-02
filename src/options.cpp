@@ -209,12 +209,12 @@ std::vector<OptionDescr> yarpgen::OptionParser::options_set{
      "--mode",
      true,
      "HIP generation mode (simple-sync, emi-dead, emi-live, basic, "
-     "barrier-block, barrier-warp). Repeatable.",
+     "barrier-block, barrier-warp, atomic-section, atomic-reduction). Repeatable.",
      "Invalid --mode value",
      [](std::string val) { OptionParser::parseHIPMode(val); },
      "",
      {"simple-sync", "emi-dead", "emi-live", "basic",
-      "barrier-block", "barrier-warp"}},
+      "barrier-block", "barrier-warp", "atomic-section", "atomic-reduction"}},
     {OptionKind::WARP_SIZE,
      "",
      "--warp-size",
@@ -559,6 +559,10 @@ void OptionParser::parseHIPMode(std::string mode_str) {
         options.addHIPMode(HIPMode::BARRIER_BLOCK);
     else if (mode_str == "barrier-warp")
         options.addHIPMode(HIPMode::BARRIER_WARP);
+    else if (mode_str == "atomic-section")
+        options.addHIPMode(HIPMode::ATOMIC_SECTION);
+    else if (mode_str == "atomic-reduction")
+        options.addHIPMode(HIPMode::ATOMIC_REDUCTION);
     else
         printHelpAndExit("Unknown --mode value: " + mode_str);
 }

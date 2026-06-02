@@ -283,6 +283,11 @@ class EmitCtx {
     void setGenPolicy(std::shared_ptr<GenPolicy> gp) { gen_policy = std::move(gp); }
     std::shared_ptr<GenPolicy> getGenPolicy() { return gen_policy; }
 
+    void setBarrierBlockDim(size_t dim) { barrier_block_dim = dim; }
+    size_t getBarrierBlockDim() const { return barrier_block_dim; }
+    void setBarrierD(size_t d) { barrier_d_emit = d; }
+    size_t getBarrierD() const { return barrier_d_emit; }
+
   private:
     std::shared_ptr<EmitPolicy> emit_policy;
     bool ispc_types;
@@ -291,5 +296,7 @@ class EmitCtx {
     bool hip_kernel;
     std::set<std::string> hip_output_vars;
     std::shared_ptr<GenPolicy> gen_policy;  // null unless explicitly set by HIP emit path
+    size_t barrier_block_dim{0};  // block_dim_x for barrier; 0 = not in barrier mode
+    size_t barrier_d_emit{0};     // permutation count for barrier sync emission
 };
 } // namespace yarpgen

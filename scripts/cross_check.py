@@ -95,7 +95,7 @@ def main():
     total = len(common_seeds)
     print(f"\nSummary: {matches}/{total} match, {mismatches} mismatch, {missing} missing checksum")
 
-    if mismatches > 0:
+    if mismatches > 0 or missing > 0:
         print("RESULT: DIFFERENCES FOUND")
         sys.exit(1)
     print("RESULT: ALL MATCH")

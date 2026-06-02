@@ -30,6 +30,30 @@ ParallelProgramGenerator::ParallelProgramGenerator() {
     grid_dim_x  = rand_val_gen->getRandId(gen_pol->grid_dim_x_distr);
     use_shared  = rand_val_gen->getRandId(gen_pol->shared_var_prob);
 
+    // For barrier-warp: fixed 32-thread blocks (one warp, NVIDIA-compatible)
+    Options &options = Options::getInstance();
+    if (options.hasHIPMode(HIPMode::BARRIER_WARP))
+        block_dim_x = 32;
+
+    // Generate permutation arrays for barrier modes
+    if (options.hasHIPMode(HIPMode::BARRIER_BLOCK) ||
+        options.hasHIPMode(HIPMode::BARRIER_WARP)) {
+        barrier_d = gen_pol->barrier_d_val;
+        permutations.resize(barrier_d);
+        for (size_t i = 0; i < barrier_d; ++i) {
+            // Identity permutation {0, 1, ..., block_dim_x - 1}
+            permutations[i].resize(block_dim_x);
+            for (size_t j = 0; j < block_dim_x; ++j)
+                permutations[i][j] = static_cast<unsigned int>(j);
+            // Fisher-Yates shuffle using rand_val_gen
+            for (size_t j = block_dim_x - 1; j > 0; --j) {
+                size_t k = rand_val_gen->getRandValue(
+                    static_cast<size_t>(0), j);
+                std::swap(permutations[i][j], permutations[i][k]);
+            }
+        }
+    }
+
     // Phase 1: generate program structure (same as ProgramGenerator)
     new_test = ScopeStmt::generateStructure(gen_ctx);
 

@@ -21,6 +21,8 @@ class ParallelProgramGenerator {
     void emitKernel(std::shared_ptr<EmitCtx> ctx, std::ostream &stream);
     // Emit driver.hip: hash(), init(), checksum(), main()
     void emitDriver(std::shared_ptr<EmitCtx> ctx, std::ostream &stream);
+    // Emit the fixed 2-thread flag-passing kernel (semaphore mode only)
+    void emitSemaphoreKernel(std::shared_ptr<EmitCtx> ctx, std::ostream &stream);
 
     std::shared_ptr<SymbolTable> ext_inp_sym_tbl;
     std::shared_ptr<SymbolTable> ext_out_sym_tbl;

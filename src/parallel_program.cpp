@@ -35,6 +35,12 @@ ParallelProgramGenerator::ParallelProgramGenerator() {
     if (options.hasHIPMode(HIPMode::BARRIER_WARP))
         block_dim_x = options.getWarpSize();
 
+    // For semaphore: exactly 2 threads in 1 block (fixed — not a distribution)
+    if (options.hasHIPMode(HIPMode::SEMAPHORE)) {
+        block_dim_x = 2;
+        grid_dim_x  = 1;
+    }
+
     // Generate permutation arrays for barrier modes
     if (options.hasHIPMode(HIPMode::BARRIER_BLOCK) ||
         options.hasHIPMode(HIPMode::BARRIER_WARP)) {
@@ -494,4 +500,9 @@ void ParallelProgramGenerator::emit() {
     open_file("driver.hip");
     emitDriver(emit_ctx, out_file);
     out_file.close();
+}
+
+void ParallelProgramGenerator::emitSemaphoreKernel(
+    std::shared_ptr<EmitCtx> ctx, std::ostream &stream) {
+    // Implemented in Task 3
 }

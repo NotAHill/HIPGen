@@ -164,6 +164,7 @@ enum class OptionKind {
     MUTATION_SEED,
     UB_IN_DC,
     HIP_MODE,
+    WARP_SIZE,
     MAX_OPTION_ID
 };
 

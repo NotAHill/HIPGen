@@ -215,6 +215,16 @@ std::vector<OptionDescr> yarpgen::OptionParser::options_set{
      "",
      {"simple-sync", "emi-dead", "emi-live", "basic",
       "barrier-block", "barrier-warp"}},
+    {OptionKind::WARP_SIZE,
+     "",
+     "--warp-size",
+     true,
+     "Warp/wavefront size for barrier-warp mode (32 or 64). "
+     "Default 32 (RDNA2/3, NVIDIA). Use 64 for AMD GCN/CDNA targets.",
+     "Invalid --warp-size value (must be 32 or 64)",
+     [](std::string val) { OptionParser::parseWarpSize(val); },
+     "32",
+     {"32", "64"}},
 };
 
 static void dumpVersion(std::ostream &stream) {
@@ -551,6 +561,16 @@ void OptionParser::parseHIPMode(std::string mode_str) {
         options.addHIPMode(HIPMode::BARRIER_WARP);
     else
         printHelpAndExit("Unknown --mode value: " + mode_str);
+}
+
+void OptionParser::parseWarpSize(std::string val) {
+    Options &options = Options::getInstance();
+    if (val == "32")
+        options.setWarpSize(32);
+    else if (val == "64")
+        options.setWarpSize(64);
+    else if (!val.empty())
+        printHelpAndExit("--warp-size must be 32 or 64");
 }
 
 void Options::dump(std::ostream &stream) {

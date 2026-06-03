@@ -229,84 +229,162 @@ The aim of this project is to design, implement, and lay the evaluative groundwo
 
     \item \textbf{A complete implementation} that integrates cleanly with the existing YARPGen codebase, sharing its intermediate representation and generation phases while routing parallel modes through a dedicated generator. We describe the architecture, the emission of each mode, and the differential testing harness supporting optimisation-level, cross-compiler, and SPIR-V round-trip oracles (Chapter~\ref{ch:implementation}).
 
-    \item \textbf{A rigorous evaluation methodology} defining the metrics, baselines, statistical procedures, and threats to validity for the bug-finding campaign. The implementation is complete and generates compilable, race-free programs across all modes; the quantitative bug-finding results depend on a manual test-case reduction effort that is ongoing at the time of writing, and the methodology presented here is designed to be executed against the finished tool (Chapter~\ref{ch:evaluation}).
+    \item \textbf{A working differential testing harness} that compiles each generated program across the supported oracles and flags any output disagreement as a candidate defect. The implementation is complete and generates compilable, race-free programs across all modes; the bug-finding campaign rests on a manual test-case reduction effort that is ongoing at the time of writing, so Chapter~\ref{ch:evaluation} sets out the intended evaluation rather than reporting final defect counts (Chapter~\ref{ch:evaluation}).
 \end{itemize}
-
-\section{Scope}
-
-It is worth stating at the outset what the project does and does not attempt. HipGen targets \emph{integer} arithmetic, inheriting YARPGen's integer-only core; floating-point computation, with its associated optimisation behaviour, is out of scope, although it is a natural extension discussed in the conclusion. Following CLsmith and the OpenCL memory model, the communicating modes confine themselves to \emph{intra-block} communication, since the HIP and OpenCL memory models provide no consistency guarantees between blocks that would permit a deterministic inter-block protocol. The primary defect class sought is \emph{miscompilation}, the silent production of wrong code, although crashes and spurious errors are reported when encountered. Finally, the tool is developed and evaluated against a single AMD RDNA3 target under a nightly ROCm build; portability of the generated code across vendors is a design concern, but the bug-finding campaign is necessarily specific to the hardware and compiler revision available.
-
-\section{Report Structure}
-
-Chapter~\ref{ch:background} provides the necessary background on the HIP programming model, GPU execution semantics, and the compiler fuzzing literature, with particular depth on YARPGen and CLsmith. Chapter~\ref{ch:design} presents the design of HipGen: its overall architecture, the rationale for each generation mode, and correctness arguments for the determinism of each. Chapter~\ref{ch:implementation} describes the implementation in detail, including code-level discussion of how each mode is emitted and how the testing harness operates. Chapter~\ref{ch:evaluation} sets out the evaluation methodology, metrics, and experimental design. Chapter~\ref{ch:conclusion} concludes and outlines avenues for future work.
 
 %%%%%%%%%%% BACKGROUND %%%%%%%%%%%
 
 \chapter{Background}
 \label{ch:background}
 
-This chapter provides the foundational knowledge required to understand the project. We begin with the AMD HIP programming model and the GPU execution semantics that make GPU compilers distinctive testing targets. We then introduce compiler fuzzing and survey the most relevant prior work, devoting particular attention to YARPGen, whose generation machinery HipGen extends, and to CLsmith, whose deterministic communication modes HipGen adapts.
+This chapter provides the foundational knowledge required to understand the project. We begin with compiler fuzzing in general, the family of techniques to which this project belongs. We then turn to the AMD HIP programming model and the GPU execution semantics that make GPU compilers distinctive testing targets, before surveying the most relevant prior work, with particular attention to YARPGen, whose generation machinery HipGen extends, and to CLsmith, whose deterministic communication modes HipGen adapts.
+
+\section{Compiler Fuzzing}
+\label{sec:fuzzing}
+
+Compiler fuzzing is the automated generation of test programs and the checking of whether a compiler handles each correctly. Its enduring appeal is that it requires no human to write test cases and no human to predict what a correct compiler should do with them; the machine generates the inputs and an \emph{oracle} decides the verdict. This section introduces the defect classes a fuzzer seeks, the broad families of fuzzing technique, and the oracle problem that unifies them.
+
+\subsection{Classes of Compiler Defect}
+\label{sec:defect-classes}
+
+A compiler fuzzer seeks three broad classes of defect. A \emph{crash}, often called an \emph{internal compiler error} (ICE), occurs when a valid input causes the compiler itself to abort, assert, or hang rather than producing output; these are the easiest defects to detect, since the compiler announces them. A \emph{wrong-code} defect, or \emph{miscompilation}, occurs when the compiler accepts a valid program but emits code that computes the wrong result at run time; these are the most dangerous, because they are silent, and they are the primary target of this project. A \emph{spurious rejection} occurs when the compiler refuses a valid program with a compile error it should not raise; relatedly, a generated program may itself fail at run time (for example by crashing) if the generator has produced something ill-formed, which is a defect in the generator rather than the compiler and must be excluded by construction. Throughout this report ``wrong code'' and ``miscompilation'' are used interchangeably, as is conventional in the literature.
+
+\subsection{Families of Fuzzing Technique}
+
+Fuzzing techniques divide along two axes. The first concerns how programs are produced. \emph{Generation-based} fuzzers construct programs from nothing, typically guided by the grammar of the target language, as Csmith and YARPGen do; they offer fine control over the distribution of generated code but must work hard to ensure validity. \emph{Mutation-based} fuzzers instead start from existing valid programs and perturb them, which inherits the seeds' validity but is constrained to explore their neighbourhood. The second axis concerns the relationship between the programs a fuzzer compares. \emph{Differential} approaches generate a single program and compile it several ways that should agree. \emph{Metamorphic} approaches generate a family of programs related by a transformation that should preserve behaviour, and check that they agree; equivalence modulo inputs, discussed in Section~\ref{sec:emi}, is the prominent metamorphic technique for compilers. HipGen is a generation-based tool used in both differential and metamorphic modes: its core modes are differential, and its equivalence-modulo-inputs modes are metamorphic.
+
+\subsection{The Oracle Problem and Deterministic Output}
+\label{sec:oracle-problem}
+
+The central difficulty in fuzzing is the \emph{oracle problem}: having generated a random program, how does one know what its correct output should be, when there is no specification and no reference implementation? Differential testing~\cite{chen2020survey} answers this by comparing several compilations of the same program (at different optimisation levels, with different compilers, or through different back-ends); since all should agree, any disagreement reveals a defect in at least one. Metamorphic testing~\cite{chen1998metamorphic} answers it by comparing program variants that a sound compiler must treat identically.
+
+Both strategies rest on one precondition: the generated program must produce \emph{deterministic output}, a single well-defined result that depends only on the input and not on any unspecified, undefined, or non-deterministic behaviour. A program that reads an uninitialised variable, overflows a signed integer, or, in the GPU setting, races on shared memory, has no well-defined output, so a disagreement between compilations says nothing about the compiler. Ensuring deterministic output is therefore the foremost obligation of a sound program generator, and, as later chapters show, it dominates the design of both YARPGen and HipGen.
 
 \section{The AMD HIP Programming Model}
 
 \subsection{Overview}
 
-The Heterogeneous-compute Interface for Portability (HIP) is AMD's solution for portable GPU computing~\cite{hip_programming_guide}. HIP is a C++ runtime API together with a kernel language, a dialect of C++ extended with annotations and built-in functions for expressing GPU computation. Its defining feature is portability: a single HIP source program can be compiled for AMD GPUs through the ROCm toolchain or for NVIDIA GPUs through a thin layer over CUDA, with little or no modification. HIP deliberately mirrors CUDA's programming model, and AMD provides the HIPIFY tool to mechanically translate CUDA source into HIP.
+The Heterogeneous-compute Interface for Portability (HIP) is AMD's solution for portable GPU computing~\cite{hip_programming_guide}. HIP is a C++ runtime API together with a kernel language, a dialect of C++ extended with annotations and built-in functions for expressing GPU computation. Its defining feature is portability: a single HIP source program can be compiled for AMD GPUs through the ROCm toolchain or for NVIDIA GPUs through a thin layer over CUDA, with little or no modification. HIP deliberately mirrors CUDA's programming model, and AMD provides the HIPIFY tool~\cite{hipify_doc, hipify_repo} to mechanically translate CUDA source into HIP.
 
-A HIP program is partitioned into \emph{host} code, which runs on the CPU and orchestrates computation, and \emph{device} code, which runs on the GPU. Device functions that serve as entry points are annotated \texttt{\_\_global\_\_} and are termed \emph{kernels}; functions callable only from the device are annotated \texttt{\_\_device\_\_}. The host launches a kernel over a grid of threads, specifying the number of thread blocks and the number of threads per block. Within a kernel, the built-in variables \texttt{blockIdx}, \texttt{blockDim}, and \texttt{threadIdx} identify a thread's position in the grid, and a thread's global linear index is conventionally computed as \texttt{blockIdx.x * blockDim.x + threadIdx.x}.
+A HIP program is partitioned into \emph{host} code, which runs on the CPU and orchestrates computation, and \emph{device} code, which runs on the GPU. Device functions that serve as entry points are annotated \texttt{\_\_global\_\_} and are termed \emph{kernels}; functions callable only from the device are annotated \texttt{\_\_device\_\_}. The host launches a kernel over a grid of threads, specifying the number of thread blocks and the number of threads per block, and within a kernel the built-in variables \texttt{blockIdx}, \texttt{blockDim}, and \texttt{threadIdx} identify a thread's position in the grid. How these are combined into a per-thread index, and how threads within a block execute and communicate, is the subject of Section~\ref{sec:gpu-semantics}.
 
 \subsection{The HIP Compilation Pipeline}
 
-Understanding where defects can arise requires understanding how HIP source becomes machine code. The HIP compiler is built on Clang and LLVM, and compilation proceeds through several stages, each an opportunity for a bug.
+Understanding where defects can arise requires understanding how HIP source becomes machine code. The HIP compiler, invoked through the \texttt{hipcc} driver over a Clang and LLVM toolchain~\cite{rocmcc}, proceeds through several stages, each an opportunity for a bug. Figure~\ref{fig:pipeline} shows the path from source to native code, with the alternative SPIR-V route that the testing harness also exploits.
 
-The \textbf{Clang frontend} parses the HIP source, performing lexical analysis, C++ parsing with HIP extensions, semantic analysis, template instantiation, and processing of attributes such as \texttt{\_\_global\_\_} and \texttt{\_\_device\_\_}. The frontend must correctly separate host and device compilation, which have different capabilities and constraints, and it compiles the device code path separately for each target architecture.
+\begin{figure}[h!]
+\centering
+\setlength{\fboxsep}{10pt}\resizebox{\linewidth}{!}{\fbox{%
+\begin{tikzpicture}[
+    node distance=0.5cm and 0.7cm,
+    stage/.style={draw, rounded corners, align=center, minimum height=0.8cm, font=\footnotesize, fill=excelgreen},
+    alt/.style={draw, rounded corners, align=center, minimum height=0.8cm, font=\footnotesize, fill=gray!12},
+    arr/.style={-{Stealth[length=2mm]}}
+]
+\node[stage] (src) {HIP source};
+\node[stage, right=of src] (fe) {Clang\\frontend};
+\node[stage, right=of fe] (ir) {LLVM IR};
+\node[stage, right=of ir] (opt) {optimiser};
+\node[stage, right=of opt] (be) {AMDGPU\\backend};
+\node[stage, right=of be] (asm) {GCN/RDNA\\ISA};
+\node[alt, below=0.7cm of be] (spv) {SPIR-V};
+\draw[arr] (src) -- (fe);
+\draw[arr] (fe) -- (ir);
+\draw[arr] (ir) -- (opt);
+\draw[arr] (opt) -- (be);
+\draw[arr] (be) -- (asm);
+\draw[arr] (opt.south) |- (spv);
+\node[font=\scriptsize, gray] at (spv.east) [right=0.3cm] {(JIT-compiled at load)};
+\end{tikzpicture}}}
+\caption{The HIP compilation pipeline. The bulk of optimisation occurs on the target-independent LLVM IR; the AMDGPU backend lowers to native ISA, and an alternative path emits SPIR-V for just-in-time compilation by a runtime.}
+\label{fig:pipeline}
+\end{figure}
 
-The frontend lowers the program to \textbf{LLVM intermediate representation (IR)}, a target-independent representation on which the bulk of optimisation is performed. At this stage the compiler must correctly assign variables to GPU address spaces (global, shared, constant, and private), lower synchronisation primitives, and represent atomic operations.
+The \textbf{Clang frontend} parses the HIP source, performing lexical analysis, C++ parsing with HIP extensions, semantic analysis, template instantiation, and processing of attributes such as \texttt{\_\_global\_\_} and \texttt{\_\_device\_\_}. The frontend must correctly separate host and device compilation, which have different capabilities and constraints, and it compiles the device code path separately for each target architecture~\cite{hip_llvm_support}.
+
+The frontend lowers the program to \textbf{LLVM intermediate representation (IR)}~\cite{hip_llvm_support}, a target-independent representation on which the bulk of optimisation is performed. At this stage the compiler must correctly assign variables to GPU address spaces (global, shared, constant, and private), lower synchronisation primitives, and represent atomic operations.
 
 The \textbf{optimisation stage} applies LLVM's standard transformations, constant folding, loop unrolling, inlining, common subexpression elimination, dead code elimination, alongside GPU-specific passes such as memory access coalescing and wavefront-aware transformations. This stage is the most fertile ground for miscompilations: an optimisation that is sound in isolation may interact incorrectly with GPU-specific semantics, silently changing the program's meaning.
 
-Finally, the optimised IR is lowered to \textbf{machine code} by the AMDGPU backend, targeting the GCN or RDNA instruction set. This stage performs register allocation, instruction scheduling, and instruction selection, the last of which is particularly delicate on GPUs for reasons discussed in Section~\ref{sec:uniform-divergent}.
+Finally, the optimised IR is lowered to \textbf{machine code} by the AMDGPU backend, targeting the GCN or RDNA instruction set.\footnote{GCN (Graphics Core Next) is AMD's older architecture family, used by the Vega and CDNA data-centre lines, with a native 64-lane wavefront. RDNA (Radeon DNA), used by the Navi consumer GPUs including the RDNA3 part in this project, redesigned the compute unit around a native 32-lane wavefront executed in a single cycle, among other changes~\cite{amd_rdna_whitepaper}. The two therefore present the backend with different wavefront sizes, which matters for the warp-level code discussed in Section~\ref{sec:warpsync}.} This stage performs register allocation, instruction scheduling, and instruction selection, the last of which is particularly delicate on GPUs for reasons discussed in Section~\ref{sec:uniform-divergent}.
 
-The native back-end is not the only path from HIP source to executable code. The toolchain can also emit \textbf{SPIR-V}, a portable intermediate representation standardised for parallel compute, which is subsequently consumed and just-in-time compiled by a runtime. Compiling the same kernel once directly to native code and once through SPIR-V exercises two distinct lowering paths and is therefore a natural differential testing axis; HipGen's harness supports it as a secondary oracle (Section~\ref{ch:implementation}). The existence of multiple lowering paths, and of two independent instruction-selection frameworks within the native back-end itself, is precisely the kind of redundancy that differential testing exploits: each path should compute the same answer, so any disagreement localises a defect to one of them.
+The native back-end is not the only path from HIP source to executable code. The toolchain can also emit \textbf{SPIR-V}~\cite{spirv_spec}, a portable intermediate representation standardised for parallel compute, which is subsequently consumed and just-in-time compiled by a runtime. Compiling the same kernel once directly to native code and once through SPIR-V exercises two distinct lowering paths and is therefore a natural differential testing axis; HipGen's harness supports it as a secondary oracle (Section~\ref{ch:implementation}). The existence of multiple lowering paths, and of two independent instruction-selection frameworks within the native back-end itself, is precisely the kind of redundancy that differential testing exploits: each path should compute the same answer, so any disagreement localises a defect to one of them.
 
 \subsection{Why the HIP Compiler is a Compelling Target}
 
-The HIP compiler inherits the maturity of LLVM, but it must also implement a programming model far richer than that of a sequential CPU compiler, and it must keep pace with rapidly evolving hardware. Complex execution semantics (thread hierarchies, memory consistency, synchronisation) are difficult to implement correctly, and their interactions produce subtle bugs. Aggressive GPU-specific optimisations must preserve these semantics while improving performance. Multiple address spaces with distinct access rules must be handled consistently. Much GPU behaviour is hardware-specific or left undefined by the specification, forcing the compiler to make consistent choices in ambiguous situations. Each of these factors makes the HIP compiler an attractive and under-explored target for randomised testing.
+Beyond the maturity it inherits from LLVM, one property of the HIP language makes its compiler especially worth testing: much GPU behaviour is hardware-specific or left unspecified by the language, forcing the compiler to make consistent choices in ambiguous situations~\cite{hip_programming_guide}. Unspecified and implementation-defined behaviour is exactly the territory in which a generator must tread carefully (to avoid producing programs with no well-defined answer) yet which a fuzzer most wants to probe (because it is where compilers most readily disagree). The interplay between this latitude and the aggressive, GPU-specific optimisation described above is the source of the defects this project seeks.
 
 \section{GPU Execution Semantics}
+\label{sec:gpu-semantics}
+
+The hardware used throughout this project is an AMD RDNA3 GPU (\texttt{gfx1103}), running a nightly build of the ROCm stack. The execution semantics described in this section are those of that platform, although they generalise to GPUs broadly.
 
 \subsection{Wavefronts and SIMT Execution}
 
-GPUs execute threads in groups called \emph{wavefronts} (AMD terminology) or \emph{warps} (NVIDIA terminology). A wavefront comprises a fixed number of threads, typically 32 or 64, that execute a single instruction stream in lock-step under the Single Instruction, Multiple Thread (SIMT) model. The wavefront size is architecture-dependent: AMD's older GCN architectures and the CDNA data-centre line use 64-thread wavefronts, whereas the RDNA consumer architectures, including the RDNA3 hardware used in this project, use a native wavefront size of 32. NVIDIA hardware uses 32-thread warps uniformly. This divergence in wavefront size has direct consequences for the portability of warp-level code, as discussed in Section~\ref{sec:warpsync}.
+GPUs execute threads in groups called \emph{wavefronts} (AMD terminology) or \emph{warps} (NVIDIA terminology). A wavefront comprises a fixed number of threads, typically 32 or 64, that execute a single instruction stream in lock-step under the Single Instruction, Multiple Thread (SIMT) model. The wavefront size is architecture-dependent: AMD's older GCN architectures and the CDNA data-centre line use 64-thread wavefronts, whereas the RDNA consumer architectures, including the \texttt{gfx1103} part used here, use a native wavefront size of 32~\cite{amd_rdna_whitepaper}. NVIDIA hardware uses 32-thread warps uniformly. This difference in wavefront size has direct consequences for the portability of warp-level code, as discussed in Section~\ref{sec:warpsync}.
 
-When threads within a wavefront take different paths at a conditional branch, the hardware must \emph{serialise} the divergent paths, executing each with the non-participating threads masked off, before \emph{reconverging}. The compiler is responsible for generating correct code for divergence and reconvergence, and bugs in this machinery are a recognised source of GPU compiler defects.
+When threads within a wavefront take different paths at a conditional branch, the hardware cannot execute both paths at once; instead it \emph{serialises} them, running each path with an \emph{execution mask} that disables the threads not taking it, then \emph{reconverges}. Figure~\ref{fig:divergence} illustrates the masking for a four-lane wavefront meeting an \texttt{if-else}. The compiler is responsible for generating correct masking and reconvergence code, and this machinery has been shown to harbour back-end defects: Lidbury and Donaldson's divergence-aware testing of shader compiler back-ends~\cite{lidbury2021divergence} found bugs specifically in the lowering of divergent control flow, which is the direct evidence that this is a productive place to look.
+
+\begin{figure}[h!]
+\centering
+\setlength{\fboxsep}{10pt}\fbox{%
+\begin{tikzpicture}[
+    lane/.style={draw, minimum width=0.6cm, minimum height=0.5cm, font=\scriptsize},
+    on/.style={lane, fill=excelgreen},
+    off/.style={lane, fill=gray!20, text=gray},
+    lbl/.style={font=\scriptsize}
+]
+\node[lbl] at (-2.3, 0.6) {condition};
+\node[on] at (0, 0.6) {T};
+\node[off] at (0.7, 0.6) {F};
+\node[on] at (1.4, 0.6) {T};
+\node[off] at (2.1, 0.6) {F};
+\node[lbl] at (-2.3, 0.0) {then-block};
+\foreach \i/\s in {0/on,1/off,2/on,3/off} { \node[\s] at (\i*0.7, 0.0) {$t_\i$}; }
+\node[lbl] at (-2.3, -0.6) {else-block};
+\foreach \i/\s in {0/off,1/on,2/off,3/on} { \node[\s] at (\i*0.7, -0.6) {$t_\i$}; }
+\node[lbl] at (-2.3, -1.2) {after (reconverged)};
+\foreach \i in {0,1,2,3} { \node[on] at (\i*0.7, -1.2) {$t_\i$}; }
+\end{tikzpicture}}
+\caption{Execution masking under divergence for a four-lane wavefront. Each lane evaluates the condition; the hardware then runs the then-block with only the true lanes active (green) and the else-block with only the false lanes active, before all lanes reconverge.}
+\label{fig:divergence}
+\end{figure}
 
 \subsection{Uniform and Divergent Values}
 \label{sec:uniform-divergent}
 
 A concept central to AMDGPU compilation, and to the design of effective test programs, is the distinction between \emph{uniform} and \emph{divergent} values. A value is uniform across a wavefront if every thread holds the same value at a given program point; constants, values loaded from constant memory, and loop induction variables not derived from the thread index are typical examples. A value is divergent if threads may hold different values; the canonical source of divergence is the thread index itself, so expressions involving \texttt{threadIdx.x} are divergent.
 
-This distinction drives instruction selection in the AMDGPU backend. The instruction set provides two register files: scalar registers (SGPRs), holding a single value shared by the whole wavefront and operated on by scalar ALU instructions, and vector registers (VGPRs), holding a per-thread value and operated on by vector ALU instructions. The compiler performs \emph{divergence analysis} to classify each value and route it to the appropriate register file and instruction type. Placing a uniform value in a vector register wastes resources; treating a divergent value as uniform produces wrong code. Divergence analysis is non-trivial, especially in the presence of control flow and function calls, and has historically been a source of compiler bugs. LLVM implements two independent instruction-selection frameworks, SelectionDAG and GlobalISel, each with its own divergence handling, which makes them a natural differential testing pair.
+This distinction drives instruction selection in the AMDGPU backend. The instruction set provides two register files: scalar registers (SGPRs), holding a single value shared by the whole wavefront and operated on by scalar ALU instructions, and vector registers (VGPRs), holding a per-thread value and operated on by vector ALU instructions. To decide which file and which instruction form to use for each value, the compiler runs a static dataflow pass called \emph{divergence analysis} during instruction selection: starting from the known sources of divergence (the thread index and certain memory loads), it propagates divergence through the program and marks every value as uniform or divergent. A uniform value can then be kept in a scalar register and computed once for the whole wavefront; a divergent value must be kept in vector registers and computed per lane. Placing a uniform value in a vector register merely wastes resources, but treating a divergent value as uniform produces wrong code, so the analysis must be exact. It is non-trivial in the presence of control flow and function calls, and is correspondingly a recognised source of back-end defects.
+
+Crucially, LLVM provides \emph{two} independent instruction-selection frameworks, each with its own divergence handling: the older \textbf{SelectionDAG}, which builds a per-basic-block directed acyclic graph and pattern-matches it to machine instructions, and the newer \textbf{GlobalISel}~\cite{llvm_globalisel}, which lowers LLVM IR to machine IR through a pipeline of legalisation, register-bank selection (where the scalar-versus-vector decision is made), and instruction selection. Because the two are independent implementations that should compute identical results, they form a natural differential testing pair: compiling once with each and comparing the output isolates a defect to whichever framework disagrees. For AMDGPU, GlobalISel is the default at \texttt{-O0} while SelectionDAG is used at higher optimisation levels, and the choice can be forced with the Clang flag \texttt{-fglobal-isel} or \texttt{-fno-global-isel} (equivalently \texttt{-mllvm -global-isel=1/0}), which gives the harness a direct lever on this axis.
 
 \subsection{Memory Hierarchy and Address Spaces}
 
-GPUs expose a memory hierarchy with markedly different performance characteristics at each level. \emph{Global} memory is large, high-latency, and visible to all threads. \emph{Shared} or local memory (declared \texttt{\_\_shared\_\_} in HIP) is small, low-latency, and shared among the threads of a single block, making it the natural medium for intra-block communication. \emph{Private} memory, backed by registers, is fastest and per-thread. \emph{Constant} memory is read-only and broadcast-optimised. The compiler must attach the correct address-space qualifier to each access in the generated ISA and optimise access patterns appropriately; incorrect handling can cause crashes or wrong results. The address space of a variable is not always syntactically obvious: a pointer may be assigned from a global-memory array in one branch and a shared-memory array in another, and the compiler must reconcile the address spaces or reject the program. HipGen's barrier modes deliberately place a shared array alongside the global input and output arrays, so that the generated kernel exercises the backend's handling of more than one address space in a single function.
+GPUs expose a memory hierarchy with markedly different performance characteristics at each level. \emph{Global} memory is large, high-latency, and visible to all threads. \emph{Shared} or local memory (declared \texttt{\_\_shared\_\_} in HIP) is small, low-latency, and shared among the threads of a single block, making it the natural medium for intra-block communication. \emph{Private} memory, backed by registers, is fastest and per-thread. \emph{Constant} memory is read-only and broadcast-optimised. The compiler must attach the correct address-space qualifier to each access in the generated ISA and optimise access patterns appropriately; incorrect handling can cause crashes or wrong results. The address space of a variable is not always syntactically obvious: a pointer may be assigned from a global-memory array in one branch and a shared-memory array in another, and the compiler must reconcile the address spaces or reject the program. Sharing writable memory between threads also raises the spectre of data races, which would destroy the determinism on which the oracle depends; HipGen confronts this directly in its barrier modes (Section~\ref{sec:design-barrier}), which place a shared array alongside the global input and output arrays yet keep every access race-free.
 
 \subsection{Synchronisation and Atomics}
 
-GPU programs coordinate threads through synchronisation primitives that the compiler must support carefully. The barrier \texttt{\_\_syncthreads()} blocks every thread in a block until all have reached it; the compiler must not eliminate or reorder it across memory operations it is meant to order. The warp-level barrier \texttt{\_\_syncwarp()} synchronises threads within a wavefront. Atomic operations such as \texttt{atomicAdd} and \texttt{atomicExch} must compile to hardware instructions that preserve atomicity. A subtle but important point for this project is that, on the AMD platform, \texttt{\_\_syncwarp} accepts a 64-bit mask rather than CUDA's 32-bit mask, and the mask is validated but does not restrict the set of synchronising lanes, since the underlying wavefront barrier is unconditional. Code that hard-codes a 32-bit full mask, as is idiomatic in CUDA, fails to compile under ROCm; this informed a design decision in HipGen described in Section~\ref{sec:warpsync}.
+GPU programs coordinate threads through synchronisation primitives that the compiler must support carefully. The two relevant barriers operate at different scopes. \texttt{\_\_syncthreads()} is a \emph{block-wide} barrier: every thread in the block must reach it before any may proceed, and it doubles as a memory fence ordering the block's shared-memory accesses, so the compiler must neither eliminate it nor move memory operations across it illegitimately. \texttt{\_\_syncwarp()} is the narrower \emph{wavefront-level} barrier, synchronising only the threads of a single wavefront, which is cheaper but guarantees nothing about threads in other wavefronts of the same block. HipGen uses the block barrier in its \texttt{barrier-block} mode and the warp barrier in its \texttt{barrier-warp} mode, precisely to exercise both.
 
-\section{Compiler Fuzzing}
-
-Compiler fuzzing is the automated generation of test programs and the checking of whether a compiler handles them correctly. It targets three broad classes of defect: \emph{crashes}, where a valid input causes the compiler to abort or hang; \emph{miscompilations} (also called wrong-code bugs), where the compiler accepts a valid program but emits code that computes the wrong result; and \emph{spurious errors}, where the compiler rejects a valid program. Miscompilations are the most dangerous because they are silent, and they are the primary target of this project.
-
-The central difficulty in fuzzing is the \emph{oracle problem}: having generated a random program, how does one know what its correct output should be? Two strategies dominate. \emph{Differential testing}~\cite{chen2020survey} compiles the same program in several ways, for example at different optimisation levels or with different compilers, and compares the outputs; since all ways should agree, any disagreement reveals a bug in at least one. \emph{Metamorphic testing}~\cite{chen1998metamorphic} constructs a family of programs related by a transformation that should preserve output, and checks that they agree; equivalence modulo inputs, discussed below, is a prominent instance.
-
-Both strategies require that the generated program produce \emph{deterministic output}: a single, well-defined result that depends only on the input and not on any unspecified, undefined, or non-deterministic behaviour. A program that reads an uninitialised variable, overflows a signed integer, or, in the GPU setting, races on shared memory, has no well-defined output, and any disagreement between compiler variants is meaningless. Ensuring deterministic output is therefore the foremost obligation of a sound program generator, and it dominates the design of both YARPGen and HipGen.
+Atomic operations such as \texttt{atomicAdd} and \texttt{atomicExch} must compile to hardware instructions that preserve atomicity. A subtle portability point for this project concerns the masked form of the warp barrier. CUDA's \texttt{\_\_syncwarp} takes a 32-bit lane mask naming the participating lanes; AMD's accepts a 64-bit mask (its wavefronts being up to 64 lanes wide), and validates but effectively ignores it, since the underlying wavefront barrier is unconditional. Consequently the CUDA-idiomatic call \texttt{\_\_syncwarp(0xFFFFFFFF)}, with a 32-bit literal, fails to compile under ROCm. This is exactly the kind of portability hazard a HIP generator must navigate, and it shaped a design decision in HipGen described in Section~\ref{sec:warpsync}.
 
 \section{Random Program Generation: Csmith}
 
 Csmith~\cite{yang2011finding} is the landmark random C program generator and the progenitor of much subsequent work. Its central achievement is the systematic avoidance of undefined behaviour. The C standard leaves a vast range of behaviours undefined, and a program that triggers any of them is useless for differential testing, since the compiler is permitted to do anything. Csmith generates programs that, by construction, avoid out-of-bounds accesses, signed overflow, use of uninitialised variables, and conflicting unsequenced side effects. It achieves this partly through generation-time analysis and partly through \emph{safe wrappers}: arithmetic operations are replaced by macros that detect and neutralise the unsafe cases at run time, for example by returning a safe value instead of dividing by zero.
+
+Listing~\ref{lst:wrappers} contrasts the three positions a generator can take on an unsafe division. Plain C leaves the hazard in place; Csmith wraps it in a run-time guard that is always safe but opaque to the optimiser; YARPGen, anticipated here for comparison, emits a bare division that is nonetheless safe because the generator has already arranged that the divisor cannot be zero. The Csmith form trades optimiser visibility for safety; the YARPGen form keeps both.
+
+\begin{lstlisting}[language=C++, caption={Three treatments of a potentially unsafe division.}, label={lst:wrappers}]
+// Plain C: undefined behaviour if b == 0
+int r = a / b;
+
+// Csmith: run-time guard, but the division is hidden behind a call
+int r = safe_div(a, b);   // returns a if b == 0, else a / b
+
+// YARPGen: bare division, the generator guarantees b != 0 statically
+int r = a / b;            // b chosen at generation time to be non-zero
+\end{lstlisting}
 
 Each Csmith program computes a checksum over all its global variables and prints it. Compiling the program at different optimisation levels or with different compilers and comparing the checksums constitutes a differential test. Over a three-year campaign Csmith found 325 previously unknown bugs in GCC, LLVM, and commercial compilers, many in code that had been in production for years.
 
@@ -318,13 +396,15 @@ YARPGen (Yet Another Random Program Generator)~\cite{livinskii2020random} was de
 
 \subsection{Design Philosophy}
 
+The YARPGen v1 paper~\cite{livinskii2020random} frames its work around two contributions, which it summarises as a technique that ``allows us to avoid undefined behavior without resorting to dynamic checks'' and a set of ``generation policies, which produce a variety of code patterns that are likely to trigger optimizations.'' These two ideas, static undefined-behaviour avoidance and distribution shaping, are precisely what set YARPGen apart from Csmith, and they are described in turn below.
+
 YARPGen departs from Csmith in two foundational ways. First, it avoids undefined behaviour \emph{statically}, at generation time, rather than through run-time wrappers. Rather than wrapping a division in a guard that checks for a zero divisor at run time, YARPGen analyses the expression as it is built, computes the concrete values it will take, and, if an operation would be unsafe, rewrites it locally into a safe equivalent. The generated program therefore contains no defensive run-time checks, leaving its arithmetic fully exposed to the optimiser. This is the key to YARPGen's effectiveness at finding optimisation bugs.
 
 Second, YARPGen actively shapes the \emph{distribution} of the programs it generates through \emph{generation policies}. Rather than sampling uniformly from the grammar, it deliberately skews choices, restricting a region of a program to use only bitwise operators, say, or biasing constant generation towards values near integer limits, to drive specific optimiser passes such as reassociation or peephole simplification. The result is smaller programs (tens to hundreds of lines, against Csmith's thousands) that nonetheless exercise the optimiser more intensively.
 
 \subsection{Undefined-Behaviour Avoidance by Local Rewriting}
 
-YARPGen classifies every variable as \emph{input} (read-only, holding a known initial value), \emph{output} (write-only), or \emph{mixed} (read and written, tracked with concrete values). As it builds an expression bottom-up it computes the concrete value of each subexpression. When an operation would be undefined for those values, it applies a local rewrite from a fixed table. For example, if the negation \texttt{-a} would overflow because \texttt{a} holds \texttt{INT\_MIN}, the operand is adjusted; if a divisor would be zero, it is replaced. The OOPSLA paper verifies these rewrites exhaustively for small bit-widths and with the Z3 theorem prover for 32- and 64-bit widths, giving high confidence that generated programs are free of arithmetic undefined behaviour. This machinery is inherited wholesale by HipGen: the arithmetic inside a generated kernel is exactly as safe as YARPGen makes it.
+YARPGen classifies every variable as \emph{input} (read-only, holding a known initial value), \emph{output} (write-only), or \emph{mixed} (read and written, tracked with concrete values). As it builds an expression bottom-up it computes the concrete value of each subexpression. When an operation would be undefined for those values, it applies a local rewrite from a fixed table. For example, if the negation \texttt{-a} would overflow because \texttt{a} holds \texttt{INT\_MIN}, the operand is adjusted; if a divisor would be zero, it is replaced. The YARPGen v1 paper~\cite{livinskii2020random} verifies these rewrites exhaustively for small bit-widths and with the Z3 theorem prover for 32- and 64-bit widths, giving high confidence that generated programs are free of arithmetic undefined behaviour. This machinery is inherited wholesale by HipGen: the arithmetic inside a generated kernel is exactly as safe as YARPGen makes it.
 
 \begin{example}[Local rewriting of a signed overflow]
 Suppose the generator has built the subexpression \texttt{a + b} where, on the concrete values it is tracking, \texttt{a} holds \texttt{INT\_MAX} and \texttt{b} holds \texttt{1}. The addition would overflow, which is undefined behaviour for signed integers in C and C++. A run-time approach in the style of Csmith would emit a guarded call such as \texttt{safe\_add(a, b)} that checks for overflow at execution time; but this hides the addition from the optimiser behind an opaque function and a branch. YARPGen instead rewrites the operand at generation time, for instance replacing \texttt{b} with a value that cannot cause overflow given \texttt{a}, so that the emitted source contains a plain \texttt{a + b} that the optimiser sees in full and that is nonetheless guaranteed not to overflow. The generator can do this precisely because, having evaluated the subexpression on concrete values, it knows exactly which combinations are dangerous.
@@ -358,7 +438,49 @@ GenerateProgram(seed):
     computes and prints a checksum over the output variables
 \end{lstlisting}
 
-The separation is strict and deliberate. Phase 1 decides only the \emph{shape} of the program; it knows nothing of values or even of which variables exist. Phase 2 fills in real expressions and, crucially, evaluates them on concrete values so that it can both eliminate undefined behaviour and know the program's exact output in advance. Phase 3 walks the now-complete tree and writes source text, including a driver that recomputes the checksum at run time. Because Phase 2 already knows the expected output, the generator can embed it directly, and any disagreement at run time is a bug. HipGen's modes intervene chiefly in Phase 3 (how the program is emitted as a kernel and driver) and, for one mode, in Phase 2 (to generate genuinely live or dead sub-programs).
+The separation is strict and deliberate. Phase 1 decides only the \emph{shape} of the program; it knows nothing of values or even of which variables exist, so it leaves \emph{stubs}, placeholder statements, where real computation will later go. Phase 2 fills in real expressions and, crucially, evaluates them on concrete values so that it can both eliminate undefined behaviour and know the program's exact output in advance. Phase 3 walks the now-complete tree and writes source text, including a driver that recomputes the checksum at run time. Figure~\ref{fig:phases} shows this evolution on a small fragment: a scope containing a stub and a loop holding another stub, the same fragment after population has replaced the stubs with real assignments, and the emitted source.
+
+\begin{figure}[h!]
+\centering
+\begin{minipage}{0.31\textwidth}
+\centering\footnotesize Phase 1: structure
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\scriptsize,numbers=none]
+{
+  <stub>
+  for (;;) {
+    <stub>
+  }
+}
+\end{lstlisting}
+\end{minipage}\hfill
+\begin{minipage}{0.33\textwidth}
+\centering\footnotesize Phase 2: populate
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\scriptsize,numbers=none]
+{
+  v3 = a + b;
+  for (i=0;i<N;i++) {
+    arr[i] = v3 * i;
+  }
+}
+\end{lstlisting}
+\end{minipage}\hfill
+\begin{minipage}{0.31\textwidth}
+\centering\footnotesize Phase 3: emit
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\scriptsize,numbers=none]
+void test(...) {
+  v3 = a + b;
+  for (...)
+    arr[i]=v3*i;
+}
+// + driver,
+//   checksum
+\end{lstlisting}
+\end{minipage}
+\caption{The three phases on a small fragment. Structure leaves stubs (placeholders); population replaces them with real, undefined-behaviour-free statements over concrete values; emission serialises the tree to source with a checksum-computing driver.}
+\label{fig:phases}
+\end{figure}
+
+Because Phase 2 already knows the expected output, the generator can embed it directly, and any disagreement at run time is a bug. HipGen's modes intervene chiefly in Phase 3 (how the program is emitted as a kernel and driver) and, for one mode, in Phase 2 (to generate genuinely live or dead sub-programs).
 
 \subsection{YARPGen Version 1 versus Version 2}
 
@@ -375,16 +497,16 @@ YARPGen has evolved through two major versions whose differences bear directly o
 
     \item \textbf{Multiple values per variable.} To stress loop optimisations that reason about how a value evolves across iterations, Version 2 can track two distinct values for a variable, a ``main'' value and an ``alternate'' value, associated with different iterations of a loop. This supports the generation of loops whose behaviour genuinely varies across iterations rather than computing a loop-invariant result.
 
-    \item \textbf{Vectorised and data-parallel targets.} Version 2 adds an ISPC (Intel SPMD Program Compiler) back-end and a SYCL back-end. ISPC is especially relevant here: its Single Program, Multiple Data execution model, in which a ``gang'' of program instances executes the same code over different data with explicit handling of divergent control flow, closely resembles the GPU model. The generator's ability to emit \texttt{foreach} loops and reason about uniform versus varying values for ISPC is a direct precursor to the uniform/divergent reasoning required for HIP.
+    \item \textbf{A data-parallel target (ISPC).} Version 2 adds a back-end for ISPC, the Intel SPMD Program Compiler~\cite{livinskii2023ispc}. ISPC is especially relevant here because its Single Program, Multiple Data execution model, in which a ``gang'' of program instances executes the same code over different data with explicit handling of divergent control flow, closely resembles the GPU model. The generator's ability to emit \texttt{foreach} loops and to reason about uniform versus varying values for ISPC is a direct precursor to the uniform-versus-divergent reasoning that HIP demands.
 
     \item \textbf{Reductions.} Version 2 can generate reduction patterns, in which a loop accumulates a value across iterations using a commutative, associative operator.
 \end{itemize}
 
-Table~\ref{tab:v1v2} summarises the comparison. The presence of an existing data-parallel back-end (ISPC) and a HIP back-end already in the codebase makes Version 2 a natural foundation: much of the machinery for reasoning about parallel execution and for emitting non-C output formats is already present.
+Table~\ref{tab:v1v2} summarises the comparison. The presence of a data-parallel back-end (ISPC) makes Version 2 a natural foundation, since much of the machinery for reasoning about parallel execution and for emitting non-C output is already present. The version of the codebase HipGen builds on additionally carries scaffolding for SYCL and an initial HIP target; HipGen develops the HIP path into the full set of modes described in this report.
 
 \begin{table}[h!]
 \centering
-\caption{Comparison of YARPGen versions 1 and 2}
+\caption{Comparison of YARPGen versions 1 and 2.}
 \label{tab:v1v2}
 \begin{tabular}{lll}
 \toprule
@@ -393,7 +515,7 @@ Table~\ref{tab:v1v2} summarises the comparison. The presence of an existing data
 Control flow & if-else only & if-else, loop sequences, loop nests \\
 Data & scalars & scalars, multi-dimensional arrays \\
 Loop-varying values & not applicable & main and alternate values \\
-Targets & C, C++ & C, C++, ISPC, SYCL, (HIP) \\
+Targets & C, C++ & C, C++, ISPC \\
 Reductions & no & yes \\
 UB avoidance & static rewriting & static rewriting \\
 Generation policies & yes & yes \\
@@ -404,7 +526,7 @@ Generation policies & yes & yes \\
 \subsection{Mapping YARPGen Loops to GPU Kernels}
 \label{sec:compute-loop}
 
-YARPGen's loop structure maps naturally onto a GPU kernel. A CPU loop that applies an expensive computation to each element of an array,
+This section explains the single idea that makes it possible to reuse YARPGen at all on a GPU: a YARPGen loop body can serve, almost unchanged, as the body of a GPU kernel. The reason HipGen does not need to invent a new way of generating GPU computation is that YARPGen already generates exactly the kind of per-element loop that a GPU kernel parallelises. YARPGen's loop structure therefore maps naturally onto a GPU kernel. A CPU loop that applies an expensive computation to each element of an array,
 
 \begin{lstlisting}[language=C++]
 for (int i = 0; i < N; i++)
@@ -433,7 +555,7 @@ CLsmith generates kernels whose output is provably independent of thread schedul
 
 \subsection{CLsmith's Communication Modes}
 
-\textbf{BASIC mode} is the embarrassingly parallel baseline just described: every thread runs an independent computation and writes to its own output slot.
+\textbf{BASIC mode} is the \emph{embarrassingly parallel} baseline just described. A computation is called embarrassingly parallel when it decomposes into many independent sub-computations that share no data and need no coordination, so that running them in parallel requires no communication or synchronisation whatsoever; summing a million independent array elements into a million separate outputs is the archetype. In BASIC mode every thread runs its own copy of the generated program over its own data and writes to its own output slot, with no thread ever reading or writing another's state. This is the simplest possible parallel kernel and the easiest to reason about: because the threads are completely independent, the output cannot depend on the schedule, and determinism is immediate.
 
 \textbf{BARRIER mode} introduces communication through a shared array under barrier synchronisation. Each group holds a shared array $A$ of length $W_{\textit{linear}}$ (the group size) initialised to a uniform value, and a set of $d$ precomputed permutations of $\{0, \dots, W_{\textit{linear}}-1\}$. Each thread holds a private offset \texttt{A\_offset} into $A$, initialised from one of the permutations. At synchronisation points the generator emits a barrier followed by a reassignment of \texttt{A\_offset} from a (uniformly chosen) permutation:
 
@@ -471,6 +593,7 @@ Commutativity and associativity make the result independent of the order in whic
 CLsmith's testing campaign across twenty-one device-and-compiler configurations is instructive for what it reveals about where GPU compiler defects actually lie, and it directly informs HipGen's hypotheses. The dominant defect class was the compilation of \emph{structs}: several configurations miscompiled any struct beginning with a \texttt{char} field followed by a larger member, and the per-thread globals struct made CLsmith unusually sensitive to such bugs. Barrier-dependent wrong-code results did appear, with notably elevated wrong-code rates under BARRIER and ATOMIC REDUCTION modes on certain CPU OpenCL implementations, indicating that the presence of barriers changed the optimiser's behaviour in buggy ways. Strikingly, however, the authors report that they found \emph{no} bug whose manifestation intrinsically required atomic operations: the communicating modes found bugs, but the bugs were in the surrounding code rather than in the atomics themselves. This is a concrete, testable hypothesis for HipGen: that the value of the communicating modes lies less in stressing the atomic instructions per se than in placing barriers and shared-memory accesses into the optimiser's path, and Section~\ref{ch:evaluation} frames a research question around exactly this point. HipGen also departs from CLsmith in not using a globals struct (it inherits YARPGen's variable model instead), so it is unlikely to reproduce CLsmith's struct-compilation findings, and is correspondingly more likely to surface optimisation defects of the kind YARPGen targets on the CPU.
 
 \subsection{Equivalence Modulo Inputs and Dead-Code Injection}
+\label{sec:emi}
 
 Equivalence Modulo Inputs (EMI)~\cite{le2014compiler} is a metamorphic technique: given a program and an input, one identifies code that is not executed for that input and deletes it, producing a variant that must yield the same output. CLsmith adapts this to the GPU setting through \emph{dead-by-construction} code injection. A kernel is given an extra array parameter \texttt{dead} of length $d$, and EMI blocks of the form
 
@@ -484,11 +607,25 @@ are inserted, where the literals satisfy $0 \le \textit{rnd}_2 < \textit{rnd}_1 
 
 \subsection{Live Code Mutation}
 
-Whereas EMI deletes dead code, the live-code mutation technique of Sun et al.~\cite{sun2016finding} modifies code that \emph{is} executed, in ways that preserve its result. Inserting an identity operation, wrapping a statement in an always-true guard, or adding a redundant self-assignment changes the syntactic form of the program and the work the optimiser must do, without changing the output. HipGen incorporates a lightweight form of this idea (Section~\ref{sec:design-emi-live}).
+Whereas EMI deletes dead code, the live-code mutation technique of Sun et al.~\cite{sun2016finding} modifies code that \emph{is} executed, in ways that preserve its result. The transformation changes the syntactic form of the program, and hence the work the optimiser must do, without changing what the program computes. A concrete example makes this precise. Consider the live statement
+
+\begin{lstlisting}[language=C++,numbers=none]
+x = a * b;
+\end{lstlisting}
+
+A value-preserving mutation might rewrite it as
+
+\begin{lstlisting}[language=C++,numbers=none]
+x = (a * b) + 0;     // additive identity, value unchanged
+\end{lstlisting}
+
+or wrap it in a guard that is always true at run time, or precede it with a redundant self-assignment \texttt{x = x;}. Each variant computes the same final value of \texttt{x}, so a correct compiler must produce the same output for all of them; one that does not has a defect in, for example, its constant folding or dead-store elimination. The art lies in choosing mutations that are provably value-preserving yet not so transparent that the optimiser trivially removes them before they can expose anything. HipGen incorporates a lightweight form of this idea, detailed in Section~\ref{sec:design-emi-live}.
 
 \subsection{Other Related Work}
 
-Several further tools inform the methodology. Test-case reduction is essential to making any fuzzer usable: when a multi-thousand-line generated program triggers a bug, a tool such as C-Reduce~\cite{regehr2012testcase} or the syntax-guided PERSES~\cite{sun2018perses} shrinks it to a minimal reproducer, and clang-delta, the transformation engine underneath C-Reduce and C-Vise, requires a patch to handle HIP source as a first-class language. Program reconditioning~\cite{lecoeur2023program} offers an alternative to generation-time undefined-behaviour avoidance by repairing undefined behaviour after the fact, which also enables off-the-shelf reducers to be used safely. On the verification side, GPUVerify~\cite{betts2012gpuverify} statically checks GPU kernels for data races and barrier divergence and could filter generator output, while Alive2~\cite{lopes2021alive2} performs bounded translation validation of individual LLVM passes, offering an exhaustive complement to random testing for specific transformations. Divergence-aware back-end testing for graphics shaders~\cite{lidbury2021divergence} is a close conceptual relative of the uniform/divergent reasoning employed here. Finally, the Imperial tradition of randomised compiler-testing projects, WGSLsmith~\cite{mohsin2022wgslsmith}, RustSmith~\cite{sharma2021rustsmith}, and fuzz-d~\cite{usher2022fuzzd}, provides both methodological templates and evidence that student-scale generators can find real, confirmed bugs in production compilers.
+Several further tools inform the methodology. Test-case reduction is essential to making any fuzzer usable: when a large generated program triggers a bug, a tool such as C-Reduce~\cite{regehr2012testcase} or the syntax-guided PERSES~\cite{sun2018perses} shrinks it to a minimal reproducer. The transformation engine underneath C-Reduce and C-Vise, \texttt{clang-delta}, requires a small patch to handle HIP source as a first-class language. Program reconditioning~\cite{lecoeur2023program} offers an alternative to generation-time undefined-behaviour avoidance by repairing undefined behaviour after the fact, which also lets off-the-shelf reducers be used safely.
+
+On the verification side, GPUVerify~\cite{betts2012gpuverify} statically checks GPU kernels for data races and barrier divergence and could filter generator output, while Alive2~\cite{lopes2021alive2} performs bounded translation validation of individual LLVM passes, offering an exhaustive complement to random testing for specific transformations. Divergence-aware back-end testing for graphics shaders~\cite{lidbury2021divergence} is a close conceptual relative of the uniform-versus-divergent reasoning employed here. Finally, several randomised compiler-testing projects by colleagues and predecessors in the same research group, WGSLsmith~\cite{mohsin2022wgslsmith}, RustSmith~\cite{sharma2021rustsmith}, and fuzz-d~\cite{usher2022fuzzd}, provide both methodological templates and evidence that student-scale generators can find real, confirmed bugs in production compilers.
 
 %%%%%%%%%%% DESIGN %%%%%%%%%%%
 
@@ -503,10 +640,17 @@ The design is shaped by four goals. First, \textbf{reuse}: HipGen should inherit
 
 \section{Overall Architecture}
 
-HipGen retains YARPGen's three-phase pipeline and its intermediate representation (the statement, expression, type, and data classes, the generation policies, and the contexts that thread state through each phase). The user selects behaviour through a repeatable \texttt{--mode} flag. The central architectural decision is a split between two top-level generators, illustrated in Figure~\ref{fig:architecture}.
+HipGen retains YARPGen's three-phase pipeline and its intermediate representation (the statement, expression, type, and data classes, the generation policies, and the contexts that thread state through each phase). The user selects behaviour through a repeatable \texttt{--mode} flag.
+
+\subsection{The Baseline HIP Adaptation}
+
+Before any of the nine modes existed, the starting point was the plain HIP target already present in the codebase: a single \texttt{\_\_global\_\_} kernel wrapping a YARPGen-generated body, launched with one thread, together with a host driver that initialises the inputs, launches the kernel, and prints a checksum over the outputs. This baseline is, in effect, a sequential YARPGen program wearing a GPU costume; it runs one thread and so cannot stress any parallel behaviour, but it does establish the essential plumbing, the kernel signature, the host-device memory transfers, and the checksum-based oracle, on which every mode builds. Each mode can be understood as an enrichment of this baseline: the single-threaded modes decorate the body or inject blocks, while the parallel modes generalise the launch to many threads and add a per-thread output array. Keeping this baseline working at all times was a useful invariant during development, since any mode could be compared against it.
+
+The central architectural decision is a split between two top-level generators, illustrated in Figure~\ref{fig:architecture}.
 
 \begin{figure}[h!]
 \centering
+\setlength{\fboxsep}{10pt}\fbox{%
 \begin{tikzpicture}[
     node distance=0.7cm and 1.1cm,
     box/.style={draw, rounded corners, align=center, minimum height=0.85cm, font=\small},
@@ -528,7 +672,7 @@ HipGen retains YARPGen's three-phase pipeline and its intermediate representatio
 \draw[arr] (parallel) -- (parallelmodes);
 \draw[arr, dashed] (single) -- (ir);
 \draw[arr, dashed] (parallel) -- (ir);
-\end{tikzpicture}
+\end{tikzpicture}}
 \caption{HipGen architecture. The \texttt{--mode} flag dispatches to one of two generators, which share YARPGen's intermediate representation and generation phases and diverge only in how they emit the kernel and driver.}
 \label{fig:architecture}
 \end{figure}
@@ -537,37 +681,44 @@ The \textbf{single-threaded modes} (\texttt{simple-sync}, \texttt{emi-dead}, \te
 
 \section{The Differential Testing Oracle}
 
-All modes share a single oracle principle, shown in Figure~\ref{fig:oracle}. A generated program is compiled in two or more ways that should produce identical output; the outputs are compared; any disagreement is a candidate bug. The primary axis is optimisation level: the same kernel is compiled at \texttt{-O0} and \texttt{-O3} and the printed checksums compared. Because every mode is designed to produce deterministic output (the arguments for which occupy the remainder of this chapter), a checksum disagreement can only be explained by a compiler defect. Two further axes are supported: \emph{cross-compiler} testing compiles the same source through the AMD and NVIDIA HIP paths, and \emph{SPIR-V round-trip} testing compiles through the SPIR-V intermediate target rather than directly to native code.
+All modes share a single oracle principle, shown in Figure~\ref{fig:oracle}. A generated program is compiled in two or more ways that should produce identical output; the outputs are compared; any disagreement is a candidate bug. Because every mode is designed to produce deterministic output (the arguments for which occupy the remainder of this chapter), a checksum disagreement can only be explained by a compiler defect.
 
 \begin{figure}[h!]
 \centering
+\setlength{\fboxsep}{10pt}\fbox{%
 \begin{tikzpicture}[
-    node distance=0.55cm and 1.0cm,
+    node distance=0.5cm and 0.9cm,
     box/.style={draw, rounded corners, align=center, minimum height=0.8cm, font=\small},
     arr/.style={-{Stealth[length=2mm]}}
 ]
 \node[box, fill=excelgreen] (gen) {HipGen};
-\node[box, right=of gen] (src) {\texttt{func.hip} + \texttt{driver.hip}};
-\node[box, above right=of src] (o0) {compile \texttt{-O0}};
-\node[box, below right=of src] (o3) {compile \texttt{-O3}};
-\node[box, right=1.5cm of src] (dummy) {};
-\node[box, right=of o0] (r0) {checksum$_0$};
-\node[box, right=of o3] (r3) {checksum$_3$};
-\node[box, right=1.6cm of dummy, fill=gray!15] (cmp) {compare};
+\node[box, right=of gen] (src) {generated\\HIP source};
+\node[box, above right=1.0cm of src] (o0) {compile A\\\footnotesize(e.g. \texttt{-O0})};
+\node[box, below right=1.0cm of src] (o3) {compile B\\\footnotesize(e.g. \texttt{-O3})};
+\node[box, right=2.6cm of src, fill=gray!15] (cmp) {compare\\checksums};
 \node[box, right=of cmp, align=center] (out) {equal: pass\\differ: \textbf{bug}};
 
 \draw[arr] (gen) -- (src);
 \draw[arr] (src) -- (o0);
 \draw[arr] (src) -- (o3);
-\draw[arr] (o0) -- (r0);
-\draw[arr] (o3) -- (r3);
-\draw[arr] (r0) -- (cmp);
-\draw[arr] (r3) -- (cmp);
+\draw[arr] (o0) -| (cmp);
+\draw[arr] (o3) -| (cmp);
 \draw[arr] (cmp) -- (out);
-\end{tikzpicture}
-\caption{The differential testing oracle, shown for the optimisation-level axis. Deterministic output guarantees that any checksum disagreement is a compiler defect.}
+\end{tikzpicture}}
+\caption{The differential testing oracle. The same generated program is compiled two (or more) ways that should agree; deterministic output guarantees that any checksum disagreement is a compiler defect. Compilations A and B range over the three axes of Section~\ref{sec:oracle-axes}.}
 \label{fig:oracle}
 \end{figure}
+
+\subsection{Oracle Axes}
+\label{sec:oracle-axes}
+
+The two compilations being compared can differ along any of three axes, and HipGen's harness supports all three.
+
+\textbf{Optimisation level} is the primary axis: the same kernel is compiled at \texttt{-O0} and \texttt{-O3} with the same compiler. This is the cheapest oracle (a single toolchain on a single machine) and historically the most productive for optimiser bugs, since the two levels run very different sets of passes over identical input.
+
+\textbf{Cross-compiler} testing compiles the same source through two distinct HIP toolchains. HIP's portability makes this possible: the identical \texttt{.hip} file can be compiled by AMD's \texttt{hipcc} targeting the RDNA3 device, and by the NVIDIA path in which \texttt{hipcc} (or \texttt{nvcc} beneath it) compiles HIP as a thin layer over CUDA for an NVIDIA GPU. Because the two back-ends are entirely separate implementations of the same language semantics, a disagreement localises a defect to one vendor's compiler. This axis is the closest HipGen comes to the original CLsmith methodology of comparing many independent vendor compilers. Warp-level modes (\texttt{barrier-warp} and \texttt{semaphore}) are excluded from cross-compiler comparison by default, because their behaviour legitimately depends on the wavefront size, which differs between the vendors (Section~\ref{sec:warpsync}).
+
+\textbf{SPIR-V round-trip} testing compiles the kernel through the SPIR-V intermediate target (\texttt{clang++ -x hip -target spirv64}) rather than directly to native code, exercising the alternative lowering path of Figure~\ref{fig:pipeline}. A fourth, related lever is available without leaving a single compiler: forcing GlobalISel on or off with \texttt{-fglobal-isel}/\texttt{-fno-global-isel} (Section~\ref{sec:uniform-divergent}) compares the two instruction-selection frameworks against each other. These parameter-level axes do not require a second machine or vendor, and so are cheap to add to any campaign.
 
 \subsection{Runtime Thread Count}
 
@@ -581,8 +732,9 @@ Table~\ref{tab:modes} summarises the nine modes, the generator each uses, the GP
 \centering
 \caption{The nine HipGen modes.}
 \label{tab:modes}
-\small
-\begin{tabular}{p{2.5cm} p{1.6cm} p{4.0cm} p{3.2cm}}
+\renewcommand{\arraystretch}{1.5}
+\footnotesize
+\begin{tabular}{p{3.0cm} p{1.6cm} p{4.0cm} p{3.4cm}}
 \toprule
 \textbf{Mode} & \textbf{Generator} & \textbf{Feature targeted} & \textbf{Determinism basis} \\
 \midrule
@@ -676,7 +828,23 @@ Basic mode optionally routes each thread's result through a \texttt{\_\_shared\_
 \subsection{Barrier Modes}
 \label{sec:design-barrier}
 
-The two barrier modes, \texttt{barrier-block} and \texttt{barrier-warp}, implement CLsmith's permutation-based communication. Each block holds a shared array $A$ of length equal to the block size, initialised uniformly to 1, and $d = 10$ precomputed permutations of $\{0, \dots, \textit{blockDim}-1\}$, passed to the kernel as a flat read-only array. Each thread holds a private offset \texttt{A\_offset}, initialised from a permutation. At randomly chosen synchronisation points the generator emits a barrier followed by a reassignment of \texttt{A\_offset} from a uniformly chosen permutation, and between such points it may read and write \texttt{A[A\_offset]}. The two modes differ only in the barrier used: \texttt{barrier-block} uses \texttt{\_\_syncthreads()} over the whole block, while \texttt{barrier-warp} uses \texttt{\_\_syncwarp()} and fixes the block size to a single wavefront.
+The two barrier modes, \texttt{barrier-block} and \texttt{barrier-warp}, implement CLsmith's permutation-based communication. Each block holds a shared array $A$ of length equal to the block size, initialised uniformly to 1, and $d = 10$ precomputed permutations of $\{0, \dots, \textit{blockDim}-1\}$, passed to the kernel as a flat read-only array. The kernel opens with the prologue below, which initialises the shared array uniformly and gives each thread a distinct starting offset drawn from one permutation row:
+
+\begin{lstlisting}[language=C++,numbers=none]
+__shared__ unsigned int A[BLOCK];
+A[threadIdx.x] = 1u;                  // uniform initialisation
+__syncthreads();
+unsigned int A_offset = perms[rnd0 * BLOCK + threadIdx.x];
+\end{lstlisting}
+
+At randomly chosen synchronisation points the generator then emits a barrier followed by a reassignment of \texttt{A\_offset} from a uniformly chosen permutation row, between which it may read and write \texttt{A[A\_offset]}:
+
+\begin{lstlisting}[language=C++,numbers=none]
+__syncthreads();
+A_offset = perms[rnd_i * BLOCK + threadIdx.x];
+\end{lstlisting}
+
+The two modes differ only in the barrier used: \texttt{barrier-block} uses \texttt{\_\_syncthreads()} over the whole block, while \texttt{barrier-warp} uses \texttt{\_\_syncwarp()} and fixes the block size to a single wavefront.
 
 \begin{property}[Barrier-mode race freedom and determinism]
 Between consecutive barriers, no two threads access the same element of $A$; the kernel is free of data races and barrier divergence, and its output is schedule-independent.
@@ -689,6 +857,7 @@ Figure~\ref{fig:permutation} illustrates the mechanism for a block of four threa
 
 \begin{figure}[h!]
 \centering
+\setlength{\fboxsep}{10pt}\fbox{%
 \begin{tikzpicture}[
     cell/.style={draw, minimum size=0.7cm, font=\footnotesize},
     tlabel/.style={font=\scriptsize},
@@ -707,7 +876,7 @@ Figure~\ref{fig:permutation} illustrates the mechanism for a block of four threa
 }
 \node[tlabel, align=center] at (4.2, 0.0) {\texttt{\_\_syncthreads();}\\ reassign \texttt{A\_offset}};
 \foreach \t in {0,1,2,3} { \draw[arr] (a\t) -- (b\t); }
-\end{tikzpicture}
+\end{tikzpicture}}
 \caption{Permutation-based ownership redistribution in barrier mode, for a four-thread block. Each cell shows the offset \texttt{A\_offset} held by thread $t_i$. Both rows are permutations of $\{0,1,2,3\}$, so the offsets are distinct within each phase and no two threads ever address the same element of $A$ between barriers.}
 \label{fig:permutation}
 \end{figure}

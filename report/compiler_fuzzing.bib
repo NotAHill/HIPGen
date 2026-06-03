@@ -363,16 +363,15 @@
   doi       = {10.1145/3453483.3454030}
 }
 
-% YARPGen ISPC extension -- DOI requires verification before submission
+% YARPGen v2 (PLDI 2023): loop optimisation fuzzing, including the ISPC target
 @article{livinskii2023ispc,
   author    = {Vsevolod Livinskii and Dmitry Babokin and John Regehr},
-  title     = {Random {ISPC} Programs for Compiler Testing},
+  title     = {Fuzzing Loop Optimizations in Compilers for {C}++ and Data-Parallel Languages},
   journal   = {Proc. ACM Program. Lang.},
   volume    = {7},
   number    = {PLDI},
   year      = {2023},
-  doi       = {10.1145/3591236},
-  note      = {Describes YARPGen v2 ISPC support; DOI requires verification}
+  doi       = {10.1145/3591295}
 }
 
 % HIP and GPU Programming References
@@ -395,4 +394,59 @@
   author    = {{NVIDIA}},
   year      = {2024},
   publisher = {NVIDIA Corporation}
+}
+
+% HIPIFY: CUDA-to-HIP translation
+@misc{hipify_doc,
+  title     = {{HIPIFY} Documentation},
+  author    = {{AMD}},
+  year      = {2024},
+  url       = {https://rocm.docs.amd.com/projects/HIPIFY/en/latest/}
+}
+
+@misc{hipify_repo,
+  title     = {{HIPIFY}: Tools to translate {CUDA} source code into portable {HIP} C++},
+  author    = {{AMD ROCm}},
+  year      = {2024},
+  url       = {https://github.com/ROCm/HIPIFY}
+}
+
+% ROCm compiler (hipcc / rocmcc) reference
+@misc{rocmcc,
+  title     = {{ROCm} Compiler Reference Guide ({rocmcc})},
+  author    = {{AMD}},
+  year      = {2024},
+  url       = {https://rocm.docs.amd.com/projects/llvm-project/en/latest/reference/rocmcc.html}
+}
+
+% Clang HIP support / LLVM IR for HIP
+@misc{hip_llvm_support,
+  title     = {{HIP} Support in {Clang} and {LLVM}},
+  author    = {{LLVM Project}},
+  year      = {2024},
+  url       = {https://rocm.docs.amd.com/projects/llvm-project/en/latest/LLVM/clang/html/HIPSupport.html}
+}
+
+% SPIR-V specification
+@misc{spirv_spec,
+  title     = {{SPIR-V} Specification, Unified Revision},
+  author    = {{Khronos Group}},
+  year      = {2024},
+  url       = {https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html}
+}
+
+% LLVM GlobalISel framework
+@misc{llvm_globalisel,
+  title     = {Global Instruction Selection},
+  author    = {{LLVM Project}},
+  year      = {2024},
+  url       = {https://llvm.org/docs/GlobalISel/index.html}
+}
+
+% RDNA architecture whitepaper
+@misc{amd_rdna_whitepaper,
+  title     = {{RDNA} Architecture Whitepaper},
+  author    = {{AMD}},
+  year      = {2019},
+  url       = {https://gpuopen.com/download/RDNA_Architecture_public.pdf}
 }

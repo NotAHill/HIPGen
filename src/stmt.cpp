@@ -26,6 +26,9 @@ limitations under the License.
 
 using namespace yarpgen;
 
+// Size of the EMI dead[] array — keep in sync with EMI_DEAD_SIZE in program.cpp
+static constexpr int EMI_DEAD_SIZE = 8;
+
 void ExprStmt::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
                     std::string offset) {
     stream << offset;
@@ -101,12 +104,42 @@ void DeclStmt::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
 
 void StmtBlock::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
                      std::string offset) {
+    Options &options = Options::getInstance();
+    auto gen_pol = ctx->getGenPolicy();
+    bool in_hip_kernel = options.isHIP() && ctx->isHIPKernel() && gen_pol != nullptr;
+
+    bool do_simple_sync = in_hip_kernel && options.hasHIPMode(HIPMode::SIMPLE_SYNC);
+    bool do_emi_live    = in_hip_kernel && options.hasHIPMode(HIPMode::EMI_LIVE);
+
     for (const auto &stmt : stmts) {
-        stmt->emit(ctx, stream, offset);
-        // TODO: will that work if we have suffix?
-        if (stmt->getKind() != IRNodeKind::LOOP_SEQ &&
-            stmt->getKind() != IRNodeKind::LOOP_NEST)
-            stream << "\n";
+        bool needs_newline = stmt->getKind() != IRNodeKind::LOOP_SEQ &&
+                             stmt->getKind() != IRNodeKind::LOOP_NEST;
+
+        // EMI live: wrap live statement with always-true dead[]-guard.
+        // dead[rnd1] != dead[rnd2] is always true when rnd1 > rnd2 (since dead[j]=j)
+        // but the compiler cannot resolve this statically — dead[] is a runtime param.
+        bool wrap_live = do_emi_live &&
+                         rand_val_gen->getRandId(gen_pol->emi_live_stmt_distr);
+        if (wrap_live) {
+            int rnd1 = static_cast<int>(rand_val_gen->getRandValue(1, EMI_DEAD_SIZE - 1));
+            int rnd2 = static_cast<int>(rand_val_gen->getRandValue(0, rnd1 - 1));
+            stream << offset << "if (dead[" << rnd1 << "] != dead[" << rnd2 << "]) {\n";
+            stmt->emit(ctx, stream, offset + "    ");
+            if (needs_newline) stream << "\n";
+            stream << offset << "}\n";
+        } else {
+            stmt->emit(ctx, stream, offset);
+            // TODO: will that work if we have suffix?
+            if (needs_newline) stream << "\n";
+        }
+
+        // simple-sync: insert barrier intrinsics after each statement
+        if (do_simple_sync) {
+            if (rand_val_gen->getRandId(gen_pol->sync_threads_distr))
+                stream << offset << "__syncthreads();\n";
+            if (rand_val_gen->getRandId(gen_pol->sync_warp_distr))
+                stream << offset << "__syncwarp();\n";
+        }
     }
 }
 
@@ -160,14 +193,72 @@ StmtBlock::generateStructure(std::shared_ptr<GenCtx> ctx) {
 }
 
 void StmtBlock::populate(std::shared_ptr<PopulateCtx> ctx) {
+    Options &options = Options::getInstance();
     auto gen_pol = ctx->getGenPolicy();
+    bool do_emi_dead = options.isHIP() &&
+                       options.hasHIPMode(HIPMode::EMI_DEAD) &&
+                       gen_pol != nullptr;
+    size_t emi_dead_count = 0;
 
+    std::vector<std::shared_ptr<Stmt>> new_stmts;
+    new_stmts.reserve(stmts.size());
     for (auto &stmt : stmts) {
         if (stmt->getKind() != IRNodeKind::STUB)
             stmt->populate(ctx);
         else
             stmt = ExprStmt::create(ctx);
+        new_stmts.push_back(stmt);
+
+        // Inject an EMI dead block after this statement when the mode is
+        // active and we have not reached the per-kernel cap.
+        if (do_emi_dead && emi_dead_count < gen_pol->emi_dead_max_count &&
+            rand_val_gen->getRandId(gen_pol->emi_dead_block_distr)) {
+            new_stmts.push_back(EMIDeadBlockStmt::generate(ctx));
+            emi_dead_count++;
+        }
     }
+    stmts = std::move(new_stmts);
+}
+
+void EMIDeadBlockStmt::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
+                             std::string offset) {
+    stream << offset << "if (dead[" << rnd1 << "] < dead[" << rnd2 << "]) {\n";
+    body->emit(ctx, stream, offset + "    ");
+    stream << offset << "}\n";
+}
+
+std::shared_ptr<EMIDeadBlockStmt>
+EMIDeadBlockStmt::generate(std::shared_ptr<PopulateCtx> ctx) {
+    // Choose rnd1 > rnd2 so that dead[rnd1] > dead[rnd2] always (since
+    // dead[j] = j), making the condition dead[rnd1] < dead[rnd2] always false
+    // at runtime. The compiler cannot resolve this statically — dead[] is a
+    // runtime kernel parameter.
+    int rnd1 = static_cast<int>(rand_val_gen->getRandValue(1, EMI_DEAD_SIZE - 1));
+    int rnd2 = static_cast<int>(rand_val_gen->getRandValue(0, rnd1 - 1));
+
+    // Create a child context with taken=false so any UB inside the unreachable
+    // region is harmless. We deliberately share ext_out_sym_tbl with the
+    // parent: AssignmentExpr::create allocates a fresh LHS variable and adds
+    // it to ext_out_sym_tbl, which feeds the kernel parameter list. If we
+    // used a throwaway table, the new variables would never be declared as
+    // kernel parameters and the emitted code would not compile. Since the
+    // block is runtime-dead (condition is always false), no actual mutation
+    // of observable state occurs at runtime — preserving the fuzzing value of
+    // testing how the compiler handles surrounding reachable code near
+    // unreachable blocks that reference real outputs.
+    auto dead_ctx = std::make_shared<PopulateCtx>(ctx);
+    dead_ctx->setTaken(false);
+
+    // Generate a small number of real statements using normal machinery.
+    size_t stmt_count = static_cast<size_t>(rand_val_gen->getRandValue(1, 3));
+    std::vector<std::shared_ptr<Stmt>> stmts;
+    stmts.reserve(stmt_count);
+    for (size_t i = 0; i < stmt_count; ++i) {
+        stmts.push_back(ExprStmt::create(dead_ctx));
+    }
+    auto body = std::make_shared<StmtBlock>(stmts);
+
+    return std::make_shared<EMIDeadBlockStmt>(rnd1, rnd2, body);
 }
 
 void ScopeStmt::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,

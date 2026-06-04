@@ -202,6 +202,16 @@ class GenPolicy {
     std::vector<Probability<bool>> vectorizable_loop_distr;
     void makeVectorizable();
 
+    // HIP single-thread mode distributions.
+    // These are empirical starting points — tune by measuring avg constructs
+    // per kernel and adjusting to keep generated programs compilable in < 5s.
+    std::vector<Probability<bool>> sync_threads_distr;   // true = insert __syncthreads()
+    std::vector<Probability<bool>> sync_warp_distr;      // true = insert __syncwarp()
+    std::vector<Probability<bool>> emi_dead_block_distr; // true = inject an EMI dead block
+    size_t emi_dead_max_count; // hard cap on EMI dead blocks per kernel (prevents runaway)
+    std::vector<Probability<bool>> emi_live_stmt_distr;  // true = wrap stmt with dead[]-guard
+    std::vector<Probability<bool>> emi_live_expr_distr;  // true = wrap expr with identity op
+
   private:
     template <typename T>
     void uniformProbFromMax(std::vector<Probability<T>> &distr, size_t max_num,

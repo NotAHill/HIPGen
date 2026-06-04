@@ -204,6 +204,15 @@ std::vector<OptionDescr> yarpgen::OptionParser::options_set{
      OptionParser::parseAllowUBInDC,
      "none",
      {"none", "some", "all"}},
+    {OptionKind::HIP_MODE,
+     "",
+     "--mode",
+     true,
+     "HIP generation mode (simple-sync, emi-dead, emi-live). Repeatable.",
+     "Invalid --mode value",
+     [](std::string val) { OptionParser::parseHIPMode(val); },
+     "",
+     {"simple-sync", "emi-dead", "emi-live"}},
 };
 
 static void dumpVersion(std::ostream &stream) {
@@ -513,6 +522,22 @@ void OptionParser::parseAllowUBInDC(std::string allow_ub_in_dc_str) {
         options.setAllowUBInDC(OptionLevel::ALL);
     else
         printHelpAndExit("Can't recognize input as arguments use level");
+}
+
+void OptionParser::parseHIPMode(std::string mode_str) {
+    // initOptions() calls every action with its default value ("").
+    // Empty string means no mode was selected — skip without error.
+    if (mode_str.empty())
+        return;
+    Options &options = Options::getInstance();
+    if (mode_str == "simple-sync")
+        options.addHIPMode(HIPMode::SIMPLE_SYNC);
+    else if (mode_str == "emi-dead")
+        options.addHIPMode(HIPMode::EMI_DEAD);
+    else if (mode_str == "emi-live")
+        options.addHIPMode(HIPMode::EMI_LIVE);
+    else
+        printHelpAndExit("Unknown --mode value: " + mode_str);
 }
 
 void Options::dump(std::ostream &stream) {

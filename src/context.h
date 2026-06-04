@@ -280,6 +280,9 @@ class EmitCtx {
     }
     void clearHIPOutputVars() { hip_output_vars.clear(); }
 
+    void setGenPolicy(std::shared_ptr<GenPolicy> gp) { gen_policy = std::move(gp); }
+    std::shared_ptr<GenPolicy> getGenPolicy() { return gen_policy; }
+
   private:
     std::shared_ptr<EmitPolicy> emit_policy;
     bool ispc_types;
@@ -287,5 +290,6 @@ class EmitCtx {
     std::string sycl_prefix;
     bool hip_kernel;
     std::set<std::string> hip_output_vars;
+    std::shared_ptr<GenPolicy> gen_policy;  // null unless explicitly set by HIP emit path
 };
 } // namespace yarpgen

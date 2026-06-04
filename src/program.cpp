@@ -25,6 +25,11 @@ limitations under the License.
 
 using namespace yarpgen;
 
+// Size of the EMI dead[] array. Must be > 1 so rnd1 > rnd2 >= 0 is always satisfiable.
+// Increasing adds index variety; 8 is a reasonable small value (tune freely).
+// Keep in sync with EMI_DEAD_SIZE in stmt.cpp.
+static constexpr int EMI_DEAD_SIZE = 8;
+
 ProgramGenerator::ProgramGenerator() : hash_seed(0) {
     // Generate the general structure of the test
     auto gen_ctx = std::make_shared<GenCtx>();
@@ -533,6 +538,10 @@ void ProgramGenerator::emitTest(std::shared_ptr<EmitCtx> ctx,
             stream << "d_" << array->getName(ctx);
             emit_any = true;
         }
+        if (options.hasAnyEMIMode()) {
+            stream << placeSep(emit_any);
+            stream << "const int* dead";
+        }
         stream << ") ";
 
         // Register output variable names for proper dereferencing in kernel
@@ -543,6 +552,7 @@ void ProgramGenerator::emitTest(std::shared_ptr<EmitCtx> ctx,
         }
 
         ctx->setHIPKernel(true);
+        ctx->setGenPolicy(std::make_shared<GenPolicy>());
         new_test->emit(ctx, stream, "");
         ctx->setHIPKernel(false);
         ctx->clearHIPOutputVars();
@@ -625,8 +635,20 @@ void ProgramGenerator::emitMain(std::shared_ptr<EmitCtx> ctx,
         stream << "        } \\\n";
         stream << "    } while(0)\n\n";
 
-        stream << "int main() {\n";
+        stream << "int main(int argc, char *argv[]) {\n";
         stream << "    init();\n\n";
+
+        if (options.hasAnyEMIMode()) {
+            stream << "    // EMI dead[j]=j: dead[a]<dead[b] is false when a>b,\n";
+            stream << "    //               dead[a]!=dead[b] is true when a!=b.\n";
+            stream << "    //               Compiler cannot resolve this at compile time.\n";
+            stream << "    int host_dead[" << EMI_DEAD_SIZE << "];\n";
+            stream << "    for (int _j = 0; _j < " << EMI_DEAD_SIZE << "; _j++) host_dead[_j] = _j;\n";
+            stream << "    int* d_dead;\n";
+            stream << "    HIP_CHECK(hipMalloc(&d_dead, " << EMI_DEAD_SIZE << " * sizeof(int)));\n";
+            stream << "    HIP_CHECK(hipMemcpy(d_dead, host_dead, " << EMI_DEAD_SIZE
+                   << " * sizeof(int), hipMemcpyHostToDevice));\n\n";
+        }
 
         // Declare device pointers for output variables
         for (auto &var : ext_out_sym_tbl->getVars()) {
@@ -730,8 +752,10 @@ void ProgramGenerator::emitMain(std::shared_ptr<EmitCtx> ctx,
                    << "), hipMemcpyHostToDevice));\n";
         }
 
-        stream << "\n    // Launch kernel with 1 block and 1 thread\n";
-        stream << "    test_kernel<<<1, 1>>>(";
+        stream << "\n    // num_threads is passed at runtime to prevent compiler constant-folding\n";
+        stream << "    int num_threads = 1;\n";
+        stream << "    if (argc > 1) num_threads = atoi(argv[1]);\n";
+        stream << "    test_kernel<<<1, num_threads>>>(";
 
         // Pass input variables by value
         bool emit_any = false;
@@ -768,6 +792,11 @@ void ProgramGenerator::emitMain(std::shared_ptr<EmitCtx> ctx,
             stream << placeSep(emit_any);
             stream << "d_" << array->getName(ctx);
             emit_any = true;
+        }
+
+        if (options.hasAnyEMIMode()) {
+            stream << placeSep(emit_any);
+            stream << "d_dead";
         }
 
         stream << ");\n";
@@ -820,6 +849,10 @@ void ProgramGenerator::emitMain(std::shared_ptr<EmitCtx> ctx,
             if (!options.getAllowDeadData() && array->getIsDead())
                 continue;
             stream << "    HIP_CHECK(hipFree(d_" << array->getName(ctx) << "));\n";
+        }
+
+        if (options.hasAnyEMIMode()) {
+            stream << "    HIP_CHECK(hipFree(d_dead));\n";
         }
 
         stream << "\n    checksum();\n";

@@ -498,8 +498,18 @@ void ProgramGenerator::emitTest(std::shared_ptr<EmitCtx> ctx,
 
     // For HIP, emit the kernel function
     if (options.isHIP()) {
+        // Emit ScalarData struct definition (must be in this TU too)
+        stream << "\nstruct ScalarData {\n";
+        for (auto &var : ext_out_sym_tbl->getVars()) {
+            if (!options.getAllowDeadData() && var->getIsDead())
+                continue;
+            stream << "    " << var->getType()->getName(ctx) << " "
+                   << var->getName(ctx) << ";\n";
+        }
+        stream << "};\n";
+
         stream << "\n__global__ void test_kernel(";
-        // Emit all input variables as kernel parameters (passed by value)
+        // Input variables by value (unchanged)
         bool emit_any = false;
         for (auto &var : ext_inp_sym_tbl->getVars()) {
             if (!options.getAllowDeadData() && var->getIsDead())
@@ -509,16 +519,12 @@ void ProgramGenerator::emitTest(std::shared_ptr<EmitCtx> ctx,
             stream << var->getName(ctx);
             emit_any = true;
         }
-        // Emit output variables as pointers
-        for (auto &var : ext_out_sym_tbl->getVars()) {
-            if (!options.getAllowDeadData() && var->getIsDead())
-                continue;
-            stream << placeSep(emit_any);
-            stream << var->getType()->getName(ctx) << " *";
-            stream << "d_" << var->getName(ctx);
-            emit_any = true;
-        }
-        // Emit input arrays as pointers
+        // Output scalars: single struct pointer
+        stream << placeSep(emit_any);
+        stream << "ScalarData* d_scalars";
+        emit_any = true;
+
+        // Input arrays as pointers (unchanged)
         for (auto &array : ext_inp_sym_tbl->getArrays()) {
             if (!options.getAllowDeadData() && array->getIsDead())
                 continue;
@@ -529,7 +535,7 @@ void ProgramGenerator::emitTest(std::shared_ptr<EmitCtx> ctx,
             stream << "d_" << array->getName(ctx);
             emit_any = true;
         }
-        // Emit output arrays as pointers
+        // Output arrays as pointers (unchanged)
         for (auto &array : ext_out_sym_tbl->getArrays()) {
             if (!options.getAllowDeadData() && array->getIsDead())
                 continue;
@@ -546,7 +552,7 @@ void ProgramGenerator::emitTest(std::shared_ptr<EmitCtx> ctx,
         }
         stream << ") ";
 
-        // Register output variable names for proper dereferencing in kernel
+        // Register output variable names for struct-member dereferencing
         for (auto &var : ext_out_sym_tbl->getVars()) {
             if (!options.getAllowDeadData() && var->getIsDead())
                 continue;
@@ -554,9 +560,11 @@ void ProgramGenerator::emitTest(std::shared_ptr<EmitCtx> ctx,
         }
 
         ctx->setHIPKernel(true);
+        ctx->setHIPStructOutputMode(true);
         ctx->setGenPolicy(std::make_shared<GenPolicy>());
         new_test->emit(ctx, stream, "");
         ctx->setHIPKernel(false);
+        ctx->setHIPStructOutputMode(false);
         ctx->clearHIPOutputVars();
 
         stream << "\n";

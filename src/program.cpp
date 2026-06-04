@@ -69,6 +69,8 @@ ProgramGenerator::ProgramGenerator() : hash_seed(0) {
 void ProgramGenerator::emitCheckFunc(std::ostream &stream) {
     std::ostream &out_file = stream;
     out_file << "#include <stdio.h>\n";
+    out_file << "#include <cstdlib>\n";
+    out_file << "#include <cstring>\n";
 
     Options &options = Options::getInstance();
     if (options.isHIP()) {
@@ -635,13 +637,22 @@ void ProgramGenerator::emitMain(std::shared_ptr<EmitCtx> ctx,
         stream << "        } \\\n";
         stream << "    } while(0)\n\n";
 
+        // Emit the ScalarData struct definition
+        stream << "struct ScalarData {\n";
+        for (auto &var : ext_out_sym_tbl->getVars()) {
+            if (!options.getAllowDeadData() && var->getIsDead())
+                continue;
+            stream << "    " << var->getType()->getName(ctx) << " "
+                   << var->getName(ctx) << ";\n";
+        }
+        stream << "};\n\n";
+
         stream << "int main(int argc, char *argv[]) {\n";
         stream << "    init();\n\n";
 
+        // EMI dead array (unchanged)
         if (options.hasAnyEMIMode()) {
-            stream << "    // EMI dead[j]=j: dead[a]<dead[b] is false when a>b,\n";
-            stream << "    //               dead[a]!=dead[b] is true when a!=b.\n";
-            stream << "    //               Compiler cannot resolve this at compile time.\n";
+            stream << "    // EMI dead[j]=j\n";
             stream << "    int host_dead[" << EMI_DEAD_SIZE << "];\n";
             stream << "    for (int _j = 0; _j < " << EMI_DEAD_SIZE << "; _j++) host_dead[_j] = _j;\n";
             stream << "    int* d_dead;\n";
@@ -650,114 +661,84 @@ void ProgramGenerator::emitMain(std::shared_ptr<EmitCtx> ctx,
                    << " * sizeof(int), hipMemcpyHostToDevice));\n\n";
         }
 
-        // Declare device pointers for output variables
+        // --- Output scalars: single struct ---
+        stream << "    // Pack output scalars into struct\n";
+        stream << "    ScalarData h_scalars;\n";
         for (auto &var : ext_out_sym_tbl->getVars()) {
             if (!options.getAllowDeadData() && var->getIsDead())
                 continue;
-            stream << "    " << var->getType()->getName(ctx) << " *d_"
+            stream << "    h_scalars." << var->getName(ctx) << " = "
                    << var->getName(ctx) << ";\n";
         }
+        stream << "    ScalarData* d_scalars;\n";
+        stream << "    HIP_CHECK(hipMalloc(&d_scalars, sizeof(ScalarData)));\n";
+        stream << "    HIP_CHECK(hipMemcpy(d_scalars, &h_scalars, sizeof(ScalarData), hipMemcpyHostToDevice));\n\n";
 
-        // Declare device pointers for input arrays
-        for (auto &array : ext_inp_sym_tbl->getArrays()) {
-            if (!options.getAllowDeadData() && array->getIsDead())
-                continue;
-            auto type = array->getType();
-            auto array_type = std::static_pointer_cast<ArrayType>(type);
-            stream << "    " << array_type->getBaseType()->getName(ctx) << " *d_"
-                   << array->getName(ctx) << ";\n";
+        // --- Arrays: contiguous buffer ---
+        auto inp_arrays = ext_inp_sym_tbl->getArrays();
+        auto out_arrays = ext_out_sym_tbl->getArrays();
+        std::vector<std::shared_ptr<Array>> all_arrays;
+        for (auto &a : inp_arrays) {
+            if (!options.getAllowDeadData() && a->getIsDead()) continue;
+            all_arrays.push_back(a);
+        }
+        for (auto &a : out_arrays) {
+            if (!options.getAllowDeadData() && a->getIsDead()) continue;
+            all_arrays.push_back(a);
         }
 
-        // Declare device pointers for output arrays
-        for (auto &array : ext_out_sym_tbl->getArrays()) {
-            if (!options.getAllowDeadData() && array->getIsDead())
-                continue;
-            auto type = array->getType();
-            auto array_type = std::static_pointer_cast<ArrayType>(type);
-            stream << "    " << array_type->getBaseType()->getName(ctx) << " *d_"
-                   << array->getName(ctx) << ";\n";
+        if (!all_arrays.empty()) {
+            stream << "    // Pack all arrays into one contiguous buffer\n";
+            stream << "    size_t _arr_total = 0;\n";
+            for (size_t i = 0; i < all_arrays.size(); ++i) {
+                auto &array = all_arrays[i];
+                auto type = array->getType();
+                auto array_type = std::static_pointer_cast<ArrayType>(type);
+                size_t total_elems = computeArraySize(array);
+                std::string base_type = array_type->getBaseType()->getName(ctx);
+                std::string arr_name = array->getName(ctx);
+
+                stream << "    _arr_total = (_arr_total + sizeof(" << base_type
+                       << ") - 1) & ~(sizeof(" << base_type << ") - 1);\n";
+                stream << "    const size_t _off_" << arr_name << " = _arr_total;\n";
+                stream << "    _arr_total += " << total_elems << " * sizeof("
+                       << base_type << ");\n";
+            }
+
+            stream << "\n    char* h_arr_buf = (char*)malloc(_arr_total);\n";
+
+            for (auto &array : all_arrays) {
+                auto type = array->getType();
+                auto array_type = std::static_pointer_cast<ArrayType>(type);
+                size_t total_elems = computeArraySize(array);
+                std::string base_type = array_type->getBaseType()->getName(ctx);
+                std::string arr_name = array->getName(ctx);
+                stream << "    memcpy(h_arr_buf + _off_" << arr_name << ", "
+                       << arr_name << ", " << total_elems << " * sizeof("
+                       << base_type << "));\n";
+            }
+
+            stream << "\n    char* d_arr_buf;\n";
+            stream << "    HIP_CHECK(hipMalloc(&d_arr_buf, _arr_total));\n";
+            stream << "    HIP_CHECK(hipMemcpy(d_arr_buf, h_arr_buf, _arr_total, hipMemcpyHostToDevice));\n\n";
+
+            for (auto &array : all_arrays) {
+                auto type = array->getType();
+                auto array_type = std::static_pointer_cast<ArrayType>(type);
+                std::string base_type = array_type->getBaseType()->getName(ctx);
+                std::string arr_name = array->getName(ctx);
+                stream << "    " << base_type << "* d_" << arr_name
+                       << " = (" << base_type << "*)(d_arr_buf + _off_"
+                       << arr_name << ");\n";
+            }
+            stream << "\n";
         }
 
-        stream << "\n    // Allocate device memory\n";
-
-        // Allocate device memory for output variables
-        for (auto &var : ext_out_sym_tbl->getVars()) {
-            if (!options.getAllowDeadData() && var->getIsDead())
-                continue;
-            stream << "    HIP_CHECK(hipMalloc(&d_" << var->getName(ctx)
-                   << ", sizeof(" << var->getType()->getName(ctx) << ")));\n";
-        }
-
-        // Allocate device memory for input arrays
-        for (auto &array : ext_inp_sym_tbl->getArrays()) {
-            if (!options.getAllowDeadData() && array->getIsDead())
-                continue;
-            auto type = array->getType();
-            auto array_type = std::static_pointer_cast<ArrayType>(type);
-            size_t total_size = computeArraySize(array);
-            stream << "    HIP_CHECK(hipMalloc(&d_" << array->getName(ctx)
-                   << ", " << total_size << " * sizeof("
-                   << array_type->getBaseType()->getName(ctx) << ")));\n";
-        }
-
-        // Allocate device memory for output arrays
-        for (auto &array : ext_out_sym_tbl->getArrays()) {
-            if (!options.getAllowDeadData() && array->getIsDead())
-                continue;
-            auto type = array->getType();
-            auto array_type = std::static_pointer_cast<ArrayType>(type);
-            size_t total_size = computeArraySize(array);
-            stream << "    HIP_CHECK(hipMalloc(&d_" << array->getName(ctx)
-                   << ", " << total_size << " * sizeof("
-                   << array_type->getBaseType()->getName(ctx) << ")));\n";
-        }
-
-        stream << "\n    // Copy input data to device\n";
-
-        // Copy input arrays to device
-        for (auto &array : ext_inp_sym_tbl->getArrays()) {
-            if (!options.getAllowDeadData() && array->getIsDead())
-                continue;
-            auto type = array->getType();
-            auto array_type = std::static_pointer_cast<ArrayType>(type);
-            size_t total_size = computeArraySize(array);
-            stream << "    HIP_CHECK(hipMemcpy(d_" << array->getName(ctx)
-                   << ", " << array->getName(ctx) << ", "
-                   << total_size << " * sizeof("
-                   << array_type->getBaseType()->getName(ctx)
-                   << "), hipMemcpyHostToDevice));\n";
-        }
-
-        // Copy output arrays to device (they may have initial values)
-        for (auto &array : ext_out_sym_tbl->getArrays()) {
-            if (!options.getAllowDeadData() && array->getIsDead())
-                continue;
-            auto type = array->getType();
-            auto array_type = std::static_pointer_cast<ArrayType>(type);
-            size_t total_size = computeArraySize(array);
-            stream << "    HIP_CHECK(hipMemcpy(d_" << array->getName(ctx)
-                   << ", " << array->getName(ctx) << ", "
-                   << total_size << " * sizeof("
-                   << array_type->getBaseType()->getName(ctx)
-                   << "), hipMemcpyHostToDevice));\n";
-        }
-
-        // Copy output variables to device (they may have initial values)
-        for (auto &var : ext_out_sym_tbl->getVars()) {
-            if (!options.getAllowDeadData() && var->getIsDead())
-                continue;
-            stream << "    HIP_CHECK(hipMemcpy(d_" << var->getName(ctx)
-                   << ", &" << var->getName(ctx) << ", sizeof("
-                   << var->getType()->getName(ctx)
-                   << "), hipMemcpyHostToDevice));\n";
-        }
-
-        stream << "\n    // num_threads is passed at runtime to prevent compiler constant-folding\n";
+        // --- Kernel launch ---
         stream << "    int num_threads = 1;\n";
         stream << "    if (argc > 1) num_threads = atoi(argv[1]);\n";
         stream << "    test_kernel<<<1, num_threads>>>(";
 
-        // Pass input variables by value
         bool emit_any = false;
         for (auto &var : ext_inp_sym_tbl->getVars()) {
             if (!options.getAllowDeadData() && var->getIsDead())
@@ -766,29 +747,11 @@ void ProgramGenerator::emitMain(std::shared_ptr<EmitCtx> ctx,
             stream << var->getName(ctx);
             emit_any = true;
         }
+        stream << placeSep(emit_any);
+        stream << "d_scalars";
+        emit_any = true;
 
-        // Pass output variables as device pointers
-        for (auto &var : ext_out_sym_tbl->getVars()) {
-            if (!options.getAllowDeadData() && var->getIsDead())
-                continue;
-            stream << placeSep(emit_any);
-            stream << "d_" << var->getName(ctx);
-            emit_any = true;
-        }
-
-        // Pass input arrays as device pointers
-        for (auto &array : ext_inp_sym_tbl->getArrays()) {
-            if (!options.getAllowDeadData() && array->getIsDead())
-                continue;
-            stream << placeSep(emit_any);
-            stream << "d_" << array->getName(ctx);
-            emit_any = true;
-        }
-
-        // Pass output arrays as device pointers
-        for (auto &array : ext_out_sym_tbl->getArrays()) {
-            if (!options.getAllowDeadData() && array->getIsDead())
-                continue;
+        for (auto &array : all_arrays) {
             stream << placeSep(emit_any);
             stream << "d_" << array->getName(ctx);
             emit_any = true;
@@ -800,60 +763,44 @@ void ProgramGenerator::emitMain(std::shared_ptr<EmitCtx> ctx,
         }
 
         stream << ");\n";
-        stream << "    HIP_CHECK(hipDeviceSynchronize());\n";
+        stream << "    HIP_CHECK(hipDeviceSynchronize());\n\n";
 
-        stream << "\n    // Copy results back to host\n";
-
-        // Copy output variables back
+        // --- Copy results back ---
+        stream << "    // Copy scalar results back\n";
+        stream << "    HIP_CHECK(hipMemcpy(&h_scalars, d_scalars, sizeof(ScalarData), hipMemcpyDeviceToHost));\n";
         for (auto &var : ext_out_sym_tbl->getVars()) {
             if (!options.getAllowDeadData() && var->getIsDead())
                 continue;
-            stream << "    HIP_CHECK(hipMemcpy(&" << var->getName(ctx)
-                   << ", d_" << var->getName(ctx) << ", sizeof("
-                   << var->getType()->getName(ctx)
-                   << "), hipMemcpyDeviceToHost));\n";
+            stream << "    " << var->getName(ctx) << " = h_scalars."
+                   << var->getName(ctx) << ";\n";
         }
 
-        // Copy output arrays back
-        for (auto &array : ext_out_sym_tbl->getArrays()) {
-            if (!options.getAllowDeadData() && array->getIsDead())
-                continue;
-            auto type = array->getType();
-            auto array_type = std::static_pointer_cast<ArrayType>(type);
-            size_t total_size = computeArraySize(array);
-            stream << "    HIP_CHECK(hipMemcpy(" << array->getName(ctx)
-                   << ", d_" << array->getName(ctx) << ", "
-                   << total_size << " * sizeof("
-                   << array_type->getBaseType()->getName(ctx)
-                   << "), hipMemcpyDeviceToHost));\n";
+        if (!all_arrays.empty()) {
+            stream << "\n    // Copy array results back\n";
+            stream << "    HIP_CHECK(hipMemcpy(h_arr_buf, d_arr_buf, _arr_total, hipMemcpyDeviceToHost));\n";
+            for (auto &array : out_arrays) {
+                if (!options.getAllowDeadData() && array->getIsDead())
+                    continue;
+                auto type = array->getType();
+                auto array_type = std::static_pointer_cast<ArrayType>(type);
+                size_t total_elems = computeArraySize(array);
+                std::string base_type = array_type->getBaseType()->getName(ctx);
+                std::string arr_name = array->getName(ctx);
+                stream << "    memcpy(" << arr_name << ", h_arr_buf + _off_"
+                       << arr_name << ", " << total_elems << " * sizeof("
+                       << base_type << "));\n";
+            }
         }
 
+        // --- Cleanup ---
         stream << "\n    // Free device memory\n";
-
-        // Free output variables
-        for (auto &var : ext_out_sym_tbl->getVars()) {
-            if (!options.getAllowDeadData() && var->getIsDead())
-                continue;
-            stream << "    HIP_CHECK(hipFree(d_" << var->getName(ctx) << "));\n";
+        stream << "    HIP_CHECK(hipFree(d_scalars));\n";
+        if (!all_arrays.empty()) {
+            stream << "    HIP_CHECK(hipFree(d_arr_buf));\n";
+            stream << "    free(h_arr_buf);\n";
         }
-
-        // Free input arrays
-        for (auto &array : ext_inp_sym_tbl->getArrays()) {
-            if (!options.getAllowDeadData() && array->getIsDead())
-                continue;
-            stream << "    HIP_CHECK(hipFree(d_" << array->getName(ctx) << "));\n";
-        }
-
-        // Free output arrays
-        for (auto &array : ext_out_sym_tbl->getArrays()) {
-            if (!options.getAllowDeadData() && array->getIsDead())
-                continue;
-            stream << "    HIP_CHECK(hipFree(d_" << array->getName(ctx) << "));\n";
-        }
-
-        if (options.hasAnyEMIMode()) {
+        if (options.hasAnyEMIMode())
             stream << "    HIP_CHECK(hipFree(d_dead));\n";
-        }
 
         stream << "\n    checksum();\n";
         stream << "    printf(\"%llu\\n\", seed);\n";

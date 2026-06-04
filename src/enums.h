@@ -221,6 +221,7 @@ enum class HIPMode {
     SIMPLE_SYNC,
     EMI_DEAD,
     EMI_LIVE,
+    BASIC,            // multi-thread, independent per-thread computation
     MAX_HIP_MODE,
 };
 

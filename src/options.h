@@ -181,7 +181,12 @@ class Options {
     bool hasAnyEMIMode() const {
         return hasHIPMode(HIPMode::EMI_DEAD) || hasHIPMode(HIPMode::EMI_LIVE);
     }
+    // Returns true if any active mode requires ParallelProgramGenerator
+    bool isParallelMode() const {
+        return hasHIPMode(HIPMode::BASIC);
+    }
     const std::vector<HIPMode>& getHIPModes() const { return hip_modes; }
+    void clearHIPModes() { hip_modes.clear(); }
 
     void dump(std::ostream &stream);
 

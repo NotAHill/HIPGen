@@ -427,6 +427,22 @@ GenPolicy::GenPolicy() {
     emi_dead_max_count   = 5;  // at most 5 dead blocks per kernel regardless of probability
     emi_live_stmt_distr  = {{false, 92}, {true, 8}};   // ~8% of statements get wrapped
     emi_live_expr_distr  = {{false, 90}, {true, 10}};  // ~10% of emitted expressions get mutated
+
+    // Parallel mode defaults
+    // block_dim_x: multiples of 32, weighted towards 128/256 (common workloads)
+    block_dim_x_distr = {{static_cast<size_t>(32),  10},
+                         {static_cast<size_t>(64),  20},
+                         {static_cast<size_t>(128), 35},
+                         {static_cast<size_t>(256), 25},
+                         {static_cast<size_t>(512), 10}};
+    // grid_dim_x: small range [1..16]
+    grid_dim_x_distr  = {{static_cast<size_t>(1),  10},
+                         {static_cast<size_t>(2),  20},
+                         {static_cast<size_t>(4),  35},
+                         {static_cast<size_t>(8),  25},
+                         {static_cast<size_t>(16), 10}};
+    // shared_var_prob: 15% chance of emitting a __shared__ scratch buffer
+    shared_var_prob = {{false, 85}, {true, 15}};
 }
 
 void GenPolicy::makeVectorizable() {

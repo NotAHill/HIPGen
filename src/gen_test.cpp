@@ -19,6 +19,7 @@ limitations under the License.
 
 #include "context.h"
 #include "options.h"
+#include "parallel_program.h"
 #include "program.h"
 #include "statistics.h"
 #include "stmt.h"
@@ -41,12 +42,15 @@ static std::string readFile(const std::string &path) {
 }
 
 void test_simple_sync_emits_barriers() {
+    yarpgen::Statistics::getInstance().reset();
     yarpgen::OptionParser::initOptions();
     mkdir("/tmp/sync_test", 0755);
     // Use = syntax since yarpgen uses --option=value style
     const char *args[] = {"yarpgen", "--std=hip", "--mode=simple-sync",
                           "--seed=1", "--out-dir=/tmp/sync_test"};
     yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+    yarpgen::rand_val_gen =
+        std::make_shared<yarpgen::RandValGen>(yarpgen::Options::getInstance().getSeed());
     yarpgen::ProgramGenerator gen;
     gen.emit();
     std::string content = readFile("/tmp/sync_test/func.hip");
@@ -59,6 +63,7 @@ void test_simple_sync_emits_barriers() {
 }
 
 void test_emi_dead_inserts_real_blocks() {
+    yarpgen::Statistics::getInstance().reset();
     yarpgen::OptionParser::initOptions();
     // Ensure the output directory exists — yarpgen does not create it.
     mkdir("/tmp/emi_dead_test", 0755);
@@ -79,14 +84,12 @@ void test_emi_dead_inserts_real_blocks() {
 }
 
 void test_emi_live_mutates_expressions() {
+    yarpgen::Statistics::getInstance().reset();
     yarpgen::OptionParser::initOptions();
     mkdir("/tmp/emi_live_test", 0755);
     const char *args[] = {"yarpgen", "--std=hip", "--mode=emi-live",
                           "--seed=123", "--out-dir=/tmp/emi_live_test"};
     yarpgen::OptionParser::parse(5, const_cast<char**>(args));
-    // Reset the Statistics singleton so the stmt budget is not exhausted from
-    // previous test runs in this process.
-    yarpgen::Statistics::getInstance().reset();
     yarpgen::rand_val_gen =
         std::make_shared<yarpgen::RandValGen>(yarpgen::Options::getInstance().getSeed());
     yarpgen::ProgramGenerator gen;
@@ -100,6 +103,91 @@ void test_emi_live_mutates_expressions() {
         std::exit(1);
     }
     std::cerr << "PASS: test_emi_live_mutates_expressions\n";
+}
+
+void test_basic_mode_generates_parallel_kernel() {
+    yarpgen::Statistics::getInstance().reset();
+    yarpgen::OptionParser::initOptions();
+    mkdir("/tmp/basic_kernel_test", 0755);
+    const char *args[] = {"yarpgen", "--std=hip", "--mode=basic",
+                          "--seed=1", "--out-dir=/tmp/basic_kernel_test"};
+    yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+    // Re-seed the global RNG using the parsed --seed value, mirroring main().
+    yarpgen::rand_val_gen =
+        std::make_shared<yarpgen::RandValGen>(yarpgen::Options::getInstance().getSeed());
+    // Call directly (dispatch wired in Task 7)
+    yarpgen::ParallelProgramGenerator gen;
+    gen.emit();
+    std::string func = readFile("/tmp/basic_kernel_test/func.hip");
+    if (func.find("__global__") == std::string::npos) {
+        std::cerr << "FAIL: no __global__ in func.hip\n"; std::exit(1);
+    }
+    if (func.find("tlinear") == std::string::npos) {
+        std::cerr << "FAIL: no tlinear in func.hip\n"; std::exit(1);
+    }
+    if (func.find("out[tlinear]") == std::string::npos) {
+        std::cerr << "FAIL: no out[tlinear] in func.hip\n"; std::exit(1);
+    }
+    if (func.find("hip_hash") == std::string::npos) {
+        std::cerr << "FAIL: no hip_hash in func.hip\n"; std::exit(1);
+    }
+    std::cerr << "PASS: test_basic_mode_generates_parallel_kernel\n";
+}
+
+void test_basic_mode_shared_scratch_appears() {
+    // 15% probability per kernel — try 30 seeds to get at least one
+    bool found = false;
+    for (int seed = 1; seed <= 30 && !found; ++seed) {
+        yarpgen::Statistics::getInstance().reset();
+        yarpgen::OptionParser::initOptions();
+        std::string out_dir = "/tmp/shared_test_" + std::to_string(seed);
+        std::string arg_seed = "--seed=" + std::to_string(seed);
+        std::string arg_out  = "--out-dir=" + out_dir;
+        const char *args[] = {"yarpgen", "--std=hip", "--mode=basic",
+                               arg_seed.c_str(), arg_out.c_str()};
+        yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+        yarpgen::rand_val_gen = std::make_shared<yarpgen::RandValGen>(seed);
+        // mkdir for output dir
+        std::string mkdir_cmd = "mkdir -p " + out_dir;
+        (void)system(mkdir_cmd.c_str());
+        yarpgen::ParallelProgramGenerator gen;
+        gen.emit();
+        std::string func = readFile(out_dir + "/func.hip");
+        if (func.find("__shared__") != std::string::npos)
+            found = true;
+    }
+    if (!found) {
+        std::cerr << "FAIL: test_basic_mode_shared_scratch_appears - "
+                     "no __shared__ in 30 seeds\n";
+        std::exit(1);
+    }
+    std::cerr << "PASS: test_basic_mode_shared_scratch_appears\n";
+}
+
+void test_basic_mode_driver_hashes_all_threads() {
+    yarpgen::Statistics::getInstance().reset();
+    yarpgen::OptionParser::initOptions();
+    mkdir("/tmp/basic_driver_test", 0755);
+    const char *args[] = {"yarpgen", "--std=hip", "--mode=basic",
+                          "--seed=2", "--out-dir=/tmp/basic_driver_test"};
+    yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+    yarpgen::rand_val_gen = std::make_shared<yarpgen::RandValGen>(2);
+    yarpgen::ParallelProgramGenerator gen;
+    gen.emit();
+    std::string driver = readFile("/tmp/basic_driver_test/driver.hip");
+    if (driver.find("host_out") == std::string::npos) {
+        std::cerr << "FAIL: test_basic_mode_driver_hashes_all_threads - no host_out\n";
+        std::exit(1);
+    }
+    if (driver.find("test_kernel<<<") == std::string::npos) {
+        std::cerr << "FAIL: test_basic_mode_driver_hashes_all_threads - no kernel launch\n";
+        std::exit(1);
+    }
+    if (driver.find("hash(&seed, host_out") == std::string::npos) {
+        std::cerr << "FAIL: test_basic_mode_driver_hashes_all_threads - no hash loop\n";
+        std::exit(1);
+    }
+    std::cerr << "PASS: test_basic_mode_driver_hashes_all_threads\n";
 }
 
 int main() {
@@ -123,5 +211,14 @@ int main() {
 
     test_emi_live_mutates_expressions();
     std::cout << "test_emi_live_mutates_expressions PASSED" << std::endl;
+
+    test_basic_mode_generates_parallel_kernel();
+    std::cout << "test_basic_mode_generates_parallel_kernel PASSED" << std::endl;
+
+    test_basic_mode_driver_hashes_all_threads();
+    std::cout << "test_basic_mode_driver_hashes_all_threads PASSED" << std::endl;
+
+    test_basic_mode_shared_scratch_appears();
+    std::cout << "test_basic_mode_shared_scratch_appears PASSED" << std::endl;
     return 0;
 }

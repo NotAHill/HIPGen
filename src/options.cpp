@@ -208,11 +208,11 @@ std::vector<OptionDescr> yarpgen::OptionParser::options_set{
      "",
      "--mode",
      true,
-     "HIP generation mode (simple-sync, emi-dead, emi-live). Repeatable.",
+     "HIP generation mode (simple-sync, emi-dead, emi-live, basic). Repeatable.",
      "Invalid --mode value",
      [](std::string val) { OptionParser::parseHIPMode(val); },
      "",
-     {"simple-sync", "emi-dead", "emi-live"}},
+     {"simple-sync", "emi-dead", "emi-live", "basic"}},
 };
 
 static void dumpVersion(std::ostream &stream) {
@@ -525,17 +525,24 @@ void OptionParser::parseAllowUBInDC(std::string allow_ub_in_dc_str) {
 }
 
 void OptionParser::parseHIPMode(std::string mode_str) {
-    // initOptions() calls every action with its default value ("").
-    // Empty string means no mode was selected — skip without error.
-    if (mode_str.empty())
-        return;
     Options &options = Options::getInstance();
+    // initOptions() calls every action with its default value ("").
+    // Empty string means no mode was selected — clear any previously set modes
+    // so re-initialisation between tests starts clean.
+    if (mode_str.empty()) {
+        // Reset hip_modes to empty on re-initialisation
+        // (Options singleton persists across test runs in the same process)
+        options.clearHIPModes();
+        return;
+    }
     if (mode_str == "simple-sync")
         options.addHIPMode(HIPMode::SIMPLE_SYNC);
     else if (mode_str == "emi-dead")
         options.addHIPMode(HIPMode::EMI_DEAD);
     else if (mode_str == "emi-live")
         options.addHIPMode(HIPMode::EMI_LIVE);
+    else if (mode_str == "basic")
+        options.addHIPMode(HIPMode::BASIC);
     else
         printHelpAndExit("Unknown --mode value: " + mode_str);
 }

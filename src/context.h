@@ -280,6 +280,9 @@ class EmitCtx {
     }
     void clearHIPOutputVars() { hip_output_vars.clear(); }
 
+    void setHIPStructOutputMode(bool val) { hip_struct_output_mode = val; }
+    bool isHIPStructOutputMode() { return hip_struct_output_mode; }
+
     void setGenPolicy(std::shared_ptr<GenPolicy> gp) { gen_policy = std::move(gp); }
     std::shared_ptr<GenPolicy> getGenPolicy() { return gen_policy; }
 
@@ -307,6 +310,7 @@ class EmitCtx {
     std::string sycl_prefix;
     bool hip_kernel;
     std::set<std::string> hip_output_vars;
+    bool hip_struct_output_mode = false;
     std::shared_ptr<GenPolicy> gen_policy;  // null unless explicitly set by HIP emit path
     size_t barrier_block_dim{0};  // block_dim_x for barrier; 0 = not in barrier mode
     size_t barrier_d_emit{0};     // permutation count for barrier sync emission

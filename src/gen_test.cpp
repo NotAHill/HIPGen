@@ -384,6 +384,33 @@ void test_atomic_section_kernel_structure() {
     std::cerr << "PASS: test_atomic_section_kernel_structure\n";
 }
 
+void test_semaphore_kernel_structure() {
+    yarpgen::Statistics::getInstance().reset();
+    yarpgen::OptionParser::initOptions();
+    const char *args[] = {"yarpgen", "--std=hip", "--mode=semaphore",
+                          "--seed=1", "--out-dir=/tmp/semaphore_test"};
+    yarpgen::OptionParser::parse(5, const_cast<char**>(args));
+    yarpgen::rand_val_gen = std::make_shared<yarpgen::RandValGen>(1);
+    (void)system("mkdir -p /tmp/semaphore_test");
+    yarpgen::ParallelProgramGenerator gen;
+    gen.emit();
+    std::string func = readFile("/tmp/semaphore_test/func.hip");
+    if (func.find("_flag") == std::string::npos) {
+        std::cerr << "FAIL: semaphore kernel missing _flag\n"; std::exit(1);
+    }
+    if (func.find("atomicExch") == std::string::npos) {
+        std::cerr << "FAIL: semaphore kernel missing atomicExch\n"; std::exit(1);
+    }
+    if (func.find("threadIdx.x == 0") == std::string::npos) {
+        std::cerr << "FAIL: semaphore kernel missing threadIdx.x == 0 branch\n"; std::exit(1);
+    }
+    std::string driver = readFile("/tmp/semaphore_test/driver.hip");
+    if (driver.find("test_kernel<<<1, 2>>>") == std::string::npos) {
+        std::cerr << "FAIL: semaphore driver not using <<<1, 2>>>\n"; std::exit(1);
+    }
+    std::cerr << "PASS: test_semaphore_kernel_structure\n";
+}
+
 int main() {
     rand_val_gen = std::make_shared<RandValGen>(0);
 
@@ -438,5 +465,8 @@ int main() {
 
     test_atomic_section_emits_constructs();
     std::cout << "test_atomic_section_emits_constructs PASSED" << std::endl;
+
+    test_semaphore_kernel_structure();
+    std::cout << "test_semaphore_kernel_structure PASSED" << std::endl;
     return 0;
 }

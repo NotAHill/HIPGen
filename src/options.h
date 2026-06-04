@@ -188,7 +188,8 @@ class Options {
                hasHIPMode(HIPMode::BARRIER_BLOCK) ||
                hasHIPMode(HIPMode::BARRIER_WARP) ||
                hasHIPMode(HIPMode::ATOMIC_SECTION) ||
-               hasHIPMode(HIPMode::ATOMIC_REDUCTION);
+               hasHIPMode(HIPMode::ATOMIC_REDUCTION) ||
+               hasHIPMode(HIPMode::SEMAPHORE);
     }
     const std::vector<HIPMode>& getHIPModes() const { return hip_modes; }
     void clearHIPModes() { hip_modes.clear(); }

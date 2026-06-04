@@ -227,6 +227,7 @@ enum class HIPMode {
     BARRIER_WARP,     // multi-thread, __syncwarp() warp-level communication
     ATOMIC_SECTION,   // multi-thread, atomic counter conditional sections
     ATOMIC_REDUCTION, // multi-thread, atomic commutative reductions
+    SEMAPHORE,        // 2-thread flag-passing memory model test
     MAX_HIP_MODE,
 };
 

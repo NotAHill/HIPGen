@@ -285,9 +285,17 @@ void ParallelProgramGenerator::emitDriver(std::shared_ptr<EmitCtx> ctx,
     bool is_barrier = options.hasHIPMode(HIPMode::BARRIER_BLOCK) ||
                       options.hasHIPMode(HIPMode::BARRIER_WARP);
 
+    std::vector<std::shared_ptr<Array>> live_arrays;
+    for (auto &arr : ext_inp_sym_tbl->getArrays()) {
+        if (!options.getAllowDeadData() && arr->getIsDead()) continue;
+        live_arrays.push_back(arr);
+    }
+
     // Headers and hash function
     stream << "#include <stdio.h>\n";
     stream << "#include <hip/hip_runtime.h>\n";
+    stream << "#include <cstdlib>\n";
+    stream << "#include <cstring>\n";
     stream << "#include \"func.hip\"\n\n";
 
     stream << "#define HIP_CHECK(call) do { \\\n";
@@ -381,22 +389,48 @@ void ParallelProgramGenerator::emitDriver(std::shared_ptr<EmitCtx> ctx,
     stream << "    HIP_CHECK(hipMalloc(&d_out, " << total_threads
            << " * sizeof(unsigned long long int)));\n\n";
 
-    // Input arrays on device
-    for (auto &arr : ext_inp_sym_tbl->getArrays()) {
-        if (!options.getAllowDeadData() && arr->getIsDead())
-            continue;
-        auto arr_type = std::static_pointer_cast<ArrayType>(arr->getType());
-        size_t total_size = 1;
-        for (auto d : arr_type->getDimensions())
-            total_size *= d;
-        const std::string base_type = arr_type->getBaseType()->getName(ctx);
-        const std::string arr_name = arr->getName(ctx);
-        stream << "    " << base_type << "* d_" << arr_name << ";\n";
-        stream << "    HIP_CHECK(hipMalloc(&d_" << arr_name << ", "
-               << total_size << " * sizeof(" << base_type << ")));\n";
-        stream << "    HIP_CHECK(hipMemcpy(d_" << arr_name << ", " << arr_name
-               << ", " << total_size << " * sizeof(" << base_type
-               << "), hipMemcpyHostToDevice));\n";
+    // --- Pack input arrays into contiguous buffer ---
+    if (!live_arrays.empty()) {
+        stream << "    // Contiguous array buffer\n";
+        stream << "    size_t _arr_total = 0;\n";
+        for (auto &arr : live_arrays) {
+            auto arr_type = std::static_pointer_cast<ArrayType>(arr->getType());
+            size_t total_elems = 1;
+            for (auto d : arr_type->getDimensions()) total_elems *= d;
+            std::string base_type = arr_type->getBaseType()->getName(ctx);
+            std::string arr_name = arr->getName(ctx);
+            stream << "    _arr_total = (_arr_total + sizeof(" << base_type
+                   << ") - 1) & ~(sizeof(" << base_type << ") - 1);\n";
+            stream << "    const size_t _off_" << arr_name << " = _arr_total;\n";
+            stream << "    _arr_total += " << total_elems << " * sizeof("
+                   << base_type << ");\n";
+        }
+
+        stream << "\n    char* h_arr_buf = (char*)malloc(_arr_total);\n";
+        for (auto &arr : live_arrays) {
+            auto arr_type = std::static_pointer_cast<ArrayType>(arr->getType());
+            size_t total_elems = 1;
+            for (auto d : arr_type->getDimensions()) total_elems *= d;
+            std::string base_type = arr_type->getBaseType()->getName(ctx);
+            std::string arr_name = arr->getName(ctx);
+            stream << "    memcpy(h_arr_buf + _off_" << arr_name << ", "
+                   << arr_name << ", " << total_elems << " * sizeof("
+                   << base_type << "));\n";
+        }
+
+        stream << "\n    char* d_arr_buf;\n";
+        stream << "    HIP_CHECK(hipMalloc(&d_arr_buf, _arr_total));\n";
+        stream << "    HIP_CHECK(hipMemcpy(d_arr_buf, h_arr_buf, _arr_total, hipMemcpyHostToDevice));\n\n";
+
+        for (auto &arr : live_arrays) {
+            auto arr_type = std::static_pointer_cast<ArrayType>(arr->getType());
+            std::string base_type = arr_type->getBaseType()->getName(ctx);
+            std::string arr_name = arr->getName(ctx);
+            stream << "    " << base_type << "* d_" << arr_name
+                   << " = (" << base_type << "*)(d_arr_buf + _off_"
+                   << arr_name << ");\n";
+        }
+        stream << "\n";
     }
 
     // EMI dead[] if needed
@@ -445,10 +479,9 @@ void ParallelProgramGenerator::emitDriver(std::shared_ptr<EmitCtx> ctx,
 
     // Cleanup
     stream << "    HIP_CHECK(hipFree(d_out));\n";
-    for (auto &arr : ext_inp_sym_tbl->getArrays()) {
-        if (!options.getAllowDeadData() && arr->getIsDead())
-            continue;
-        stream << "    HIP_CHECK(hipFree(d_" << arr->getName(ctx) << "));\n";
+    if (!live_arrays.empty()) {
+        stream << "    HIP_CHECK(hipFree(d_arr_buf));\n";
+        stream << "    free(h_arr_buf);\n";
     }
     if (options.hasAnyEMIMode())
         stream << "    HIP_CHECK(hipFree(d_dead));\n";

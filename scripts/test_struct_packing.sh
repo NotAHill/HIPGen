@@ -25,16 +25,16 @@ run_test() {
         return
     fi
 
-    # Compile
-    if ! "$HIPCC" -O0 "$dir/driver.hip" -o "$dir/test" 2>/dev/null; then
+    # Compile (120s timeout for large programs)
+    if ! timeout 120 "$HIPCC" -O0 "$dir/driver.hip" -o "$dir/test" 2>/dev/null; then
         echo "FAIL (compilation)"
         FAIL=$((FAIL + 1))
         return
     fi
 
-    # Run and get checksum
+    # Run with timeout (30s) to catch hangs
     local out
-    out=$("$dir/test" 2>&1) || { echo "FAIL (runtime)"; FAIL=$((FAIL + 1)); return; }
+    out=$(timeout 30 "$dir/test" 2>&1) || { echo "FAIL (runtime/timeout)"; FAIL=$((FAIL + 1)); return; }
 
     # Check no ERROR in output
     if echo "$out" | grep -q "ERROR"; then

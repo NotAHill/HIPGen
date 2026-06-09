@@ -195,11 +195,45 @@ for i in $(seq 1 "$NUM_TESTS"); do
         log "OK (checksum: ${checksums[0]})"
         PASS=$((PASS + 1))
     else
-        log "MISMATCH!"
-        for j in "${!CONFIGS[@]}"; do
-            log "    ${LABELS[$j]}  = ${checksums[$j]}"
-        done
-        MISMATCH=$((MISMATCH + 1))
+        # UBSan gate: verify the program is UB-free before reporting mismatch
+        ubsan_ok=true
+        if [ "${UBSAN_CHECK:-true}" = "true" ]; then
+            ubsan_tmp=$(mktemp -d)
+            {
+                grep -v '#include "init.h"' "$dir/func.hip"
+                echo ""
+                grep -v '#include "func.hip"' "$dir/driver.hip" | grep -v '#include "init.h"'
+            } > "$ubsan_tmp/merged.hip"
+            sed \
+                -e 's/__global__//g' -e 's/__device__//g' -e 's/__host__//g' -e 's/__shared__//g' \
+                -e '/#include.*hip\/hip_runtime.h/d' -e '/#include.*hip_runtime.h/d' \
+                -e '/hipMalloc/d' -e '/hipMemcpy/d' -e '/hipFree/d' -e '/hipDeviceSynchronize/d' \
+                -e '/HIP_CHECK/d' -e '/hipError_t/d' -e '/hipSuccess/d' \
+                -e '/<<<.*>>>/s/<<<[^>]*>>>//' \
+                -e 's/test_kernel<<<[^;]*/test_kernel(/' \
+                -e '/d_scalars/d' -e '/h_scalars\./d' \
+                -e '/ScalarData\*/d' -e '/ScalarData \*/d' \
+                -e 's/d_scalars->//' -e '/num_threads/d' \
+                -e '/#define HIP_CHECK/,/while(0)/d' \
+                "$ubsan_tmp/merged.hip" > "$ubsan_tmp/host.cpp"
+            if clang++ -std=c++17 -O0 -fsanitize=undefined -fno-sanitize-recover=all \
+                "$ubsan_tmp/host.cpp" -o "$ubsan_tmp/host_ubsan" 2>/dev/null; then
+                if ! timeout 15 "$ubsan_tmp/host_ubsan" 2>/dev/null >/dev/null; then
+                    ubsan_ok=false
+                fi
+            fi
+            rm -rf "$ubsan_tmp"
+        fi
+
+        if ! $ubsan_ok; then
+            log "SKIP (UB detected, mismatch not a compiler bug)"
+            SKIP=$((SKIP + 1))
+        else
+            log "MISMATCH! (UBSan clean)"
+            for j in "${!CONFIGS[@]}"; do
+                log "    ${LABELS[$j]}  = ${checksums[$j]}"
+            done
+            MISMATCH=$((MISMATCH + 1))
 
         # Track which configs were involved in disagreement
         for j in "${!checksums[@]}"; do
@@ -220,6 +254,7 @@ for i in $(seq 1 "$NUM_TESTS"); do
                 cp "$dir/test_$j" "$bug_dir/test_${LABELS[$j]}" 2>/dev/null || true
             done
             log "    -> Saved to $bug_dir"
+        fi
         fi
     fi
 done

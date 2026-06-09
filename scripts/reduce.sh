@@ -42,6 +42,34 @@ cat > "$WORK/check.sh" << 'CHECKEOF'
 set -e
 FILE="$1"
 HIPCC="${HIPCC:-hipcc}"
+CXX="${CXX:-clang++}"
+UBSAN="${UBSAN:-true}"
+
+# UBSan gate: reject candidates that introduce undefined behavior
+if [ "$UBSAN" = "true" ]; then
+    HTMP=$(mktemp -d)
+    trap "rm -rf $HTMP" RETURN 2>/dev/null || true
+    sed \
+        -e 's/__global__//g' -e 's/__device__//g' -e 's/__host__//g' -e 's/__shared__//g' \
+        -e '/#include.*hip\/hip_runtime.h/d' -e '/#include.*hip_runtime.h/d' \
+        -e '/hipMalloc/d' -e '/hipMemcpy/d' -e '/hipFree/d' -e '/hipDeviceSynchronize/d' \
+        -e '/HIP_CHECK/d' -e '/hipError_t/d' -e '/hipSuccess/d' \
+        -e '/<<<.*>>>/s/<<<[^>]*>>>//' \
+        -e 's/test_kernel<<<[^;]*/test_kernel(/' \
+        -e '/d_scalars/d' -e '/h_scalars\./d' \
+        -e '/ScalarData\*/d' -e '/ScalarData \*/d' \
+        -e 's/d_scalars->//' -e '/num_threads/d' \
+        -e '/#define HIP_CHECK/,/while(0)/d' \
+        "$FILE" > "$HTMP/host.cpp"
+    if $CXX -std=c++17 -O0 -fsanitize=undefined -fno-sanitize-recover=all \
+        "$HTMP/host.cpp" -o "$HTMP/host_ubsan" 2>/dev/null; then
+        if ! timeout 15 "$HTMP/host_ubsan" 2>/dev/null >/dev/null; then
+            rm -rf "$HTMP"
+            exit 1
+        fi
+    fi
+    rm -rf "$HTMP"
+fi
 
 case "${ORACLE:-o0_vs_o3}" in
     o0_vs_o3)

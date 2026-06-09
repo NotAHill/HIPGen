@@ -2,12 +2,19 @@
 # test_differential.sh — 2-axis differential testing (opt level × ISel)
 # Compiles each generated program 4 ways and compares checksums.
 # Saves mismatched test cases to a bugs directory following yarpgen-hip-bugs layout.
+# Produces per-config statistics suitable for report tables.
 #
 # Usage: test_differential.sh [yarpgen] [hipcc] [num_tests] [mode_flags] [bugs_dir]
+#
+# Environment variables:
+#   COMPILE_TIMEOUT  - seconds (default: 60)
+#   RUN_TIMEOUT      - seconds (default: 60)
+#   NO_ARRAYS        - "true" (default) or "false"
 #
 # Examples:
 #   test_differential.sh ./build/yarpgen hipcc 300 "" /path/to/yarpgen-hip-bugs
 #   test_differential.sh ./build/yarpgen hipcc 300 "--mode=basic" /path/to/yarpgen-hip-bugs
+#   NO_ARRAYS=false test_differential.sh ./build/yarpgen hipcc 300
 set -euo pipefail
 
 YARPGEN="${1:-./build/yarpgen}"
@@ -15,10 +22,17 @@ HIPCC="${2:-hipcc}"
 NUM_TESTS="${3:-20}"
 MODE_FLAGS="${4:-}"
 BUGS_DIR="${5:-}"
-COMPILE_TIMEOUT=240
-RUN_TIMEOUT=60
+COMPILE_TIMEOUT="${COMPILE_TIMEOUT:-60}"
+RUN_TIMEOUT="${RUN_TIMEOUT:-60}"
+NO_ARRAYS="${NO_ARRAYS:-true}"
 WORKDIR=$(mktemp -d)
 trap "rm -rf $WORKDIR" EXIT
+
+# Build generation flags
+GEN_FLAGS="--std=hip"
+if [ "$NO_ARRAYS" = "true" ]; then
+    GEN_FLAGS="$GEN_FLAGS --no-arrays=true"
+fi
 
 # Map mode flag to bugs directory category
 mode_to_category() {
@@ -61,26 +75,23 @@ if [ -n "$BUGS_DIR" ]; then
     LOG_FILE="$RUN_DIR/run_$(date +%Y%m%d_%H%M%S).log"
 fi
 
-# Tee output to log file if we have one
+# Logging helpers — write to both stdout and log file
 log() {
     if [ -n "$LOG_FILE" ]; then
-        echo "$1" | tee -a "$LOG_FILE"
+        printf "%s\n" "$1" | tee -a "$LOG_FILE"
     else
-        echo "$1"
+        printf "%s\n" "$1"
     fi
 }
-logn() {
+logf() {
+    # printf-style: logf "format" args...
+    local fmt="$1"; shift
     if [ -n "$LOG_FILE" ]; then
-        printf "%s" "$1" | tee -a "$LOG_FILE"
+        printf "$fmt" "$@" | tee -a "$LOG_FILE"
     else
-        printf "%s" "$1"
+        printf "$fmt" "$@"
     fi
 }
-
-PASS=0
-FAIL=0
-SKIP=0
-MISMATCH=0
 
 # The 4 compilation paths (2 axes: opt level × ISel)
 CONFIGS=(
@@ -95,26 +106,48 @@ LABELS=(
     "O3-GlobalISel"
     "O3-SelectionDAG"
 )
+NUM_CONFIGS=${#CONFIGS[@]}
+
+# Per-config statistics
+PASS=0
+SKIP=0
+MISMATCH=0
+# Per-config failure counters (bash associative arrays)
+declare -a COMPILE_FAIL
+declare -a RUNTIME_FAIL
+declare -a MISMATCH_INVOLVED
+for j in $(seq 0 $((NUM_CONFIGS - 1))); do
+    COMPILE_FAIL[$j]=0
+    RUNTIME_FAIL[$j]=0
+    MISMATCH_INVOLVED[$j]=0
+done
 
 log "=== Differential Test Run ==="
 log "  Mode:       ${MODE_FLAGS:-simple (no mode)}"
 log "  Tests:      $NUM_TESTS"
+log "  No arrays:  $NO_ARRAYS"
 log "  Compile TO: ${COMPILE_TIMEOUT}s"
 log "  Run TO:     ${RUN_TIMEOUT}s"
+log "  Configs:    ${NUM_CONFIGS}"
+for j in "${!LABELS[@]}"; do
+    log "    [$j] ${LABELS[$j]}: ${CONFIGS[$j]}"
+done
 log "  Started:    $(date)"
 [ -n "$RUN_DIR" ] && log "  Bugs dir:   $RUN_DIR"
 log ""
+
+START_TIME=$(date +%s)
 
 for i in $(seq 1 "$NUM_TESTS"); do
     dir="$WORKDIR/test_$i"
     mkdir -p "$dir"
 
     # Generate
-    seed_out=$("$YARPGEN" --std=hip $MODE_FLAGS -o "$dir" 2>&1)
+    seed_out=$("$YARPGEN" $GEN_FLAGS $MODE_FLAGS -o "$dir" 2>&1)
     seed=$(echo "$seed_out" | grep -o 'SEED [0-9]*' | awk '{print $2}')
-    logn "  [${i}/${NUM_TESTS}] seed=%-12s " "$seed"
+    logf "  [%d/%d] seed=%-12s " "$i" "$NUM_TESTS" "$seed"
 
-    # Compile all 4 configs
+    # Compile all configs
     checksums=()
     compile_ok=true
     for j in "${!CONFIGS[@]}"; do
@@ -125,12 +158,13 @@ for i in $(seq 1 "$NUM_TESTS"); do
             log "SKIP (compile fail: ${LABELS[$j]})"
             compile_ok=false
             SKIP=$((SKIP + 1))
+            COMPILE_FAIL[$j]=$((${COMPILE_FAIL[$j]} + 1))
             break
         fi
     done
     $compile_ok || continue
 
-    # Run all 4 and collect checksums
+    # Run all configs and collect checksums
     run_ok=true
     for j in "${!CONFIGS[@]}"; do
         bin="$dir/test_$j"
@@ -140,6 +174,7 @@ for i in $(seq 1 "$NUM_TESTS"); do
             log "SKIP (runtime fail: ${LABELS[$j]})"
             run_ok=false
             SKIP=$((SKIP + 1))
+            RUNTIME_FAIL[$j]=$((${RUNTIME_FAIL[$j]} + 1))
             break
         }
         echo "$out" > "$run_log"
@@ -166,12 +201,19 @@ for i in $(seq 1 "$NUM_TESTS"); do
         done
         MISMATCH=$((MISMATCH + 1))
 
+        # Track which configs were involved in disagreement
+        for j in "${!checksums[@]}"; do
+            if [ "${checksums[$j]}" != "${checksums[0]}" ]; then
+                MISMATCH_INVOLVED[$j]=$((${MISMATCH_INVOLVED[$j]} + 1))
+                MISMATCH_INVOLVED[0]=$((${MISMATCH_INVOLVED[0]} + 1))
+            fi
+        done
+
         # Save to bugs directory if specified
         if [ -n "$RUN_DIR" ]; then
             bug_dir="$RUN_DIR/test_${seed}"
             mkdir -p "$bug_dir"
             cp "$dir"/func.hip "$dir"/driver.hip "$dir"/init.h "$bug_dir/" 2>/dev/null || true
-            # Save compile logs and run logs
             for j in "${!CONFIGS[@]}"; do
                 cp "$dir/compile_${LABELS[$j]}.log" "$bug_dir/" 2>/dev/null || true
                 cp "$dir/run_${LABELS[$j]}.log" "$bug_dir/" 2>/dev/null || true
@@ -182,16 +224,30 @@ for i in $(seq 1 "$NUM_TESTS"); do
     fi
 done
 
+END_TIME=$(date +%s)
+ELAPSED=$((END_TIME - START_TIME))
+ELAPSED_MIN=$((ELAPSED / 60))
+ELAPSED_SEC=$((ELAPSED % 60))
+
 log ""
 log "=== Differential Testing Results ==="
+log "  Mode:      ${MODE_FLAGS:-simple (no mode)}"
 log "  Passed:    $PASS / $NUM_TESTS"
 log "  Mismatch:  $MISMATCH / $NUM_TESTS"
 log "  Skipped:   $SKIP / $NUM_TESTS"
+log "  Duration:  ${ELAPSED_MIN}m ${ELAPSED_SEC}s"
 log "  Finished:  $(date)"
+log ""
+log "=== Per-Config Statistics ==="
+logf "  %-20s  %10s  %12s  %10s\n" "Config" "CompileFail" "RuntimeFail" "InMismatch"
+logf "  %-20s  %10s  %12s  %10s\n" "--------------------" "----------" "-----------" "----------"
+for j in "${!LABELS[@]}"; do
+    logf "  %-20s  %10d  %12d  %10d\n" "${LABELS[$j]}" "${COMPILE_FAIL[$j]}" "${RUNTIME_FAIL[$j]}" "${MISMATCH_INVOLVED[$j]}"
+done
+log ""
 
 if [ "$MISMATCH" -gt 0 ]; then
     if [ -n "$RUN_DIR" ]; then
-        log ""
         log "Mismatched test cases saved in: $RUN_DIR"
     fi
     exit 1

@@ -50,10 +50,9 @@ echo " Started:        $(date)"
 echo "========================================"
 echo ""
 
-# Track results per mode for final summary
-declare -a MODE_PASS
-declare -a MODE_SKIP
-declare -a MODE_MISMATCH
+# Temp files for capturing each mode's results
+TMPDIR_MODES=$(mktemp -d)
+trap "rm -rf $TMPDIR_MODES" EXIT
 
 for idx in "${!MODES[@]}"; do
     mode="${MODES[$idx]}"
@@ -63,17 +62,9 @@ for idx in "${!MODES[@]}"; do
     echo " Mode: $name ($((idx + 1))/${#MODES[@]})"
     echo "========================================"
 
-    # Capture the output to parse results
-    output=$(bash "$SCRIPT_DIR/test_differential.sh" "$YARPGEN" "$HIPCC" "$NUM_TESTS" "$mode" "$BUGS_DIR" 2>&1) || true
-    echo "$output"
-
-    # Parse results from output
-    p=$(echo "$output" | grep "Passed:" | tail -1 | awk '{print $2}')
-    m=$(echo "$output" | grep "Mismatch:" | tail -1 | awk '{print $2}')
-    s=$(echo "$output" | grep "Skipped:" | tail -1 | awk '{print $2}')
-    MODE_PASS[$idx]="${p:-0}"
-    MODE_MISMATCH[$idx]="${m:-0}"
-    MODE_SKIP[$idx]="${s:-0}"
+    # Stream output live via tee, also capture to temp file for parsing
+    mode_log="$TMPDIR_MODES/mode_${idx}.log"
+    stdbuf -oL bash "$SCRIPT_DIR/test_differential.sh" "$YARPGEN" "$HIPCC" "$NUM_TESTS" "$mode" "$BUGS_DIR" 2>&1 | tee "$mode_log" || true
 done
 
 OVERALL_END=$(date +%s)
@@ -91,9 +82,11 @@ TOTAL_PASS=0
 TOTAL_MISMATCH=0
 TOTAL_SKIP=0
 for idx in "${!MODE_NAMES[@]}"; do
-    p="${MODE_PASS[$idx]:-0}"
-    m="${MODE_MISMATCH[$idx]:-0}"
-    s="${MODE_SKIP[$idx]:-0}"
+    mode_log="$TMPDIR_MODES/mode_${idx}.log"
+    p=$(grep "Passed:" "$mode_log" 2>/dev/null | tail -1 | awk '{print $2}')
+    m=$(grep "Mismatch:" "$mode_log" 2>/dev/null | tail -1 | awk '{print $2}')
+    s=$(grep "Skipped:" "$mode_log" 2>/dev/null | tail -1 | awk '{print $2}')
+    p="${p:-0}"; m="${m:-0}"; s="${s:-0}"
     printf "  %-20s  %6s  %8s  %7s\n" "${MODE_NAMES[$idx]}" "$p" "$m" "$s"
     TOTAL_PASS=$((TOTAL_PASS + p))
     TOTAL_MISMATCH=$((TOTAL_MISMATCH + m))

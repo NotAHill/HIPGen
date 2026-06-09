@@ -199,23 +199,8 @@ for i in $(seq 1 "$NUM_TESTS"); do
         ubsan_ok=true
         if [ "${UBSAN_CHECK:-true}" = "true" ]; then
             ubsan_tmp=$(mktemp -d)
-            {
-                grep -v '#include "init.h"' "$dir/func.hip"
-                echo ""
-                grep -v '#include "func.hip"' "$dir/driver.hip" | grep -v '#include "init.h"'
-            } > "$ubsan_tmp/merged.hip"
-            sed \
-                -e 's/__global__//g' -e 's/__device__//g' -e 's/__host__//g' -e 's/__shared__//g' \
-                -e '/#include.*hip\/hip_runtime.h/d' -e '/#include.*hip_runtime.h/d' \
-                -e '/hipMalloc/d' -e '/hipMemcpy/d' -e '/hipFree/d' -e '/hipDeviceSynchronize/d' \
-                -e '/HIP_CHECK/d' -e '/hipError_t/d' -e '/hipSuccess/d' \
-                -e '/<<<.*>>>/s/<<<[^>]*>>>//' \
-                -e 's/test_kernel<<<[^;]*/test_kernel(/' \
-                -e '/d_scalars/d' -e '/h_scalars\./d' \
-                -e '/ScalarData\*/d' -e '/ScalarData \*/d' \
-                -e 's/d_scalars->//' -e '/num_threads/d' \
-                -e '/#define HIP_CHECK/,/while(0)/d' \
-                "$ubsan_tmp/merged.hip" > "$ubsan_tmp/host.cpp"
+            SCRIPT_DIR_UB="$(cd "$(dirname "$0")" && pwd)"
+            python3 "$SCRIPT_DIR_UB/hip_to_host.py" "$dir" "$ubsan_tmp/host.cpp" 2>/dev/null
             if clang++ -std=c++17 -O0 -fsanitize=undefined -fno-sanitize-recover=all \
                 "$ubsan_tmp/host.cpp" -o "$ubsan_tmp/host_ubsan" 2>/dev/null; then
                 if ! timeout 15 "$ubsan_tmp/host_ubsan" 2>/dev/null >/dev/null; then

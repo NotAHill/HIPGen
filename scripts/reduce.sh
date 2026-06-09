@@ -48,19 +48,9 @@ UBSAN="${UBSAN:-true}"
 # UBSan gate: reject candidates that introduce undefined behavior
 if [ "$UBSAN" = "true" ]; then
     HTMP=$(mktemp -d)
-    trap "rm -rf $HTMP" RETURN 2>/dev/null || true
-    sed \
-        -e 's/__global__//g' -e 's/__device__//g' -e 's/__host__//g' -e 's/__shared__//g' \
-        -e '/#include.*hip\/hip_runtime.h/d' -e '/#include.*hip_runtime.h/d' \
-        -e '/hipMalloc/d' -e '/hipMemcpy/d' -e '/hipFree/d' -e '/hipDeviceSynchronize/d' \
-        -e '/HIP_CHECK/d' -e '/hipError_t/d' -e '/hipSuccess/d' \
-        -e '/<<<.*>>>/s/<<<[^>]*>>>//' \
-        -e 's/test_kernel<<<[^;]*/test_kernel(/' \
-        -e '/d_scalars/d' -e '/h_scalars\./d' \
-        -e '/ScalarData\*/d' -e '/ScalarData \*/d' \
-        -e 's/d_scalars->//' -e '/num_threads/d' \
-        -e '/#define HIP_CHECK/,/while(0)/d' \
-        "$FILE" > "$HTMP/host.cpp"
+    SCRIPT_DIR_CK="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+    [ -z "$SCRIPT_DIR_CK" ] && SCRIPT_DIR_CK="$(cd "$(dirname "$0")" && pwd)"
+    python3 "${REDUCE_SCRIPT_DIR:-$SCRIPT_DIR_CK}/hip_to_host.py" "$FILE" "$HTMP/host.cpp" 2>/dev/null
     if $CXX -std=c++17 -O0 -fsanitize=undefined -fno-sanitize-recover=all \
         "$HTMP/host.cpp" -o "$HTMP/host_ubsan" 2>/dev/null; then
         if ! timeout 15 "$HTMP/host_ubsan" 2>/dev/null >/dev/null; then
@@ -92,7 +82,9 @@ chmod +x "$WORK/check.sh"
 
 # Test that the bug reproduces with the merged file
 echo "[*] Verifying bug reproduces with merged file..."
-if ! ORACLE="$ORACLE" HIPCC="$HIPCC" "$WORK/check.sh" "$WORK/test.hip"; then
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+export REDUCE_SCRIPT_DIR="$SCRIPT_DIR"
+if ! ORACLE="$ORACLE" HIPCC="$HIPCC" REDUCE_SCRIPT_DIR="$SCRIPT_DIR" "$WORK/check.sh" "$WORK/test.hip"; then
     echo "[!] Bug does not reproduce with merged file. Aborting."
     exit 1
 fi
@@ -106,7 +98,7 @@ try_candidate() {
     local candidate="$1"
     local cand_lines
     cand_lines=$(wc -l < "$candidate")
-    if ORACLE="$ORACLE" HIPCC="$HIPCC" "$WORK/check.sh" "$candidate" 2>/dev/null; then
+    if ORACLE="$ORACLE" HIPCC="$HIPCC" REDUCE_SCRIPT_DIR="$SCRIPT_DIR" "$WORK/check.sh" "$candidate" 2>/dev/null; then
         cp "$candidate" "$WORK/best.hip"
         BEST_LINES=$cand_lines
         return 0

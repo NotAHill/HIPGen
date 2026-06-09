@@ -645,15 +645,7 @@ void ProgramGenerator::emitMain(std::shared_ptr<EmitCtx> ctx,
         stream << "        } \\\n";
         stream << "    } while(0)\n\n";
 
-        // Emit the ScalarData struct definition
-        stream << "struct ScalarData {\n";
-        for (auto &var : ext_out_sym_tbl->getVars()) {
-            if (!options.getAllowDeadData() && var->getIsDead())
-                continue;
-            stream << "    " << var->getType()->getName(ctx) << " "
-                   << var->getName(ctx) << ";\n";
-        }
-        stream << "};\n\n";
+        // ScalarData struct is already defined in func.hip (included above)
 
         stream << "int main(int argc, char *argv[]) {\n";
         stream << "    init();\n\n";

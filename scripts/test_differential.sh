@@ -18,10 +18,10 @@ MISMATCH=0
 
 # The 4 compilation paths (2 axes: opt level × ISel)
 CONFIGS=(
-    "-O0 -mllvm -global-isel=1"
-    "-O0 -mllvm -global-isel=0"
-    "-O3 -mllvm -global-isel=1"
-    "-O3 -mllvm -global-isel=0"
+    "-O0 -fglobal-isel -Wno-global-isel -Wno-backend-plugin"
+    "-O0 -fno-global-isel"
+    "-O3 -fglobal-isel -Wno-global-isel -Wno-backend-plugin"
+    "-O3 -fno-global-isel"
 )
 LABELS=(
     "O0-GlobalISel"

@@ -92,12 +92,19 @@ GenPolicy::GenPolicy() {
     expr_stmt_kind_pop_distr.emplace_back(IRNodeKind::REDUCTION, 30);
     shuffleProbProxy(expr_stmt_kind_pop_distr);
 
-    min_new_arr_num = 2;
-    max_new_arr_num = 4;
+    Options &opts = Options::getInstance();
+    if (opts.getNoArrays()) {
+        min_new_arr_num = 0;
+        max_new_arr_num = 0;
+    } else {
+        min_new_arr_num = 2;
+        max_new_arr_num = 4;
+    }
     uniformProbFromMax(new_arr_num_distr, max_new_arr_num, min_new_arr_num);
 
     out_kind_distr.emplace_back(Probability<DataKind>(DataKind::VAR, 20));
-    out_kind_distr.emplace_back(Probability<DataKind>(DataKind::ARR, 20));
+    if (!opts.getNoArrays())
+        out_kind_distr.emplace_back(Probability<DataKind>(DataKind::ARR, 20));
     shuffleProbProxy(out_kind_distr);
 
     max_arith_depth = 4;

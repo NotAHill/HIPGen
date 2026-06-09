@@ -140,6 +140,15 @@ std::vector<OptionDescr> yarpgen::OptionParser::options_set{
      OptionParser::parseAllowDeadData,
      "false",
      {"true", "false"}},
+    {OptionKind::NO_ARRAYS,
+     "",
+     "--no-arrays",
+     true,
+     "Disable array generation (scalars only)",
+     "Can't parse no-arrays",
+     OptionParser::parseNoArrays,
+     "false",
+     {"true", "false"}},
     {OptionKind::EMIT_PRAGMAS,
      "",
      "--emit-pragmas",
@@ -466,6 +475,16 @@ void OptionParser::parseAllowDeadData(std::string val) {
         options.setAllowDeadData(false);
     else
         printHelpAndExit("Can't recognize allow dead data");
+}
+
+void OptionParser::parseNoArrays(std::string val) {
+    Options &options = Options::getInstance();
+    if (val == "true")
+        options.setNoArrays(true);
+    else if (val == "false")
+        options.setNoArrays(false);
+    else
+        printHelpAndExit("Can't recognize no-arrays");
 }
 
 void OptionParser::parseEmitPragmas(std::string val) {

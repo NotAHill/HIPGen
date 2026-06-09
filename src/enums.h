@@ -155,6 +155,7 @@ enum class OptionKind {
     UNIQUE_ALIGN_SIZE,
     ALIGN_SIZE,
     ALLOW_DEAD_DATA,
+    NO_ARRAYS,
     EMIT_PRAGMAS,
     OUT_DIR,
     PARAM_SHUFFLE,

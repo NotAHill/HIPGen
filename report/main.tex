@@ -231,7 +231,7 @@ The aim of this project is to design, implement, and lay the evaluative groundwo
 
     \item \textbf{The design of HIPGen}, a generator offering nine modes that span single-threaded barrier and equivalence-modulo-inputs testing through to genuinely parallel kernels using shared memory, permutation-based barrier communication, atomic reductions and sections, and a two-thread flag-passing protocol. For each mode we give an argument that the generated program produces deterministic output, which is the precondition for sound differential testing (Chapter~\ref{ch:design}).
 
-    \item \textbf{A complete implementation} that integrates cleanly with the existing YARPGen codebase, sharing its intermediate representation and generation phases while routing parallel modes through a dedicated generator. We describe the architecture, the emission of each mode, and the differential testing harness supporting optimisation-level, cross-compiler, and SPIR-V round-trip oracles (Chapter~\ref{ch:implementation}).
+    \item \textbf{A complete implementation} that integrates cleanly with the existing YARPGen codebase, sharing its intermediate representation and generation phases while routing parallel modes through a dedicated generator. We describe the architecture, the emission of each mode, and the differential testing harness supporting optimisation-level, instruction-selection, cross-compiler, and SPIR-V round-trip oracles (Chapter~\ref{ch:implementation}).
 
     \item \textbf{A bug-finding campaign and its analysis.} A campaign of 2{,}400 generated tests across eight modes, each compiled four ways (two optimisation levels by two instruction-selection frameworks), surfaced 19 candidate miscompilations and 27 reproducible runtime-failure candidates in the ROCm HIP toolchain. We develop a reduction and triage methodology, combining automated delta debugging, undefined-behaviour validation through host re-execution, per-pass bisection, and a per-variable output-probing technique, and use it to attribute the candidates to at least four distinct root-cause classes, two of which are reduced to minimal (eight- to twenty-four-line) reproducers with instruction-level root-cause analyses. We also report honestly on the false positives the campaign produced and what they teach about oracle design for GPU compiler testing (Chapter~\ref{ch:evaluation}).
 \end{itemize}
@@ -709,20 +709,22 @@ All modes share a single oracle principle, shown in Figure~\ref{fig:oracle}. A g
 \draw[arr] (o3) -| (cmp);
 \draw[arr] (cmp) -- (out);
 \end{tikzpicture}}
-\caption{The differential testing oracle. The same generated program is compiled two (or more) ways that should agree; deterministic output guarantees that any checksum disagreement is a compiler defect. Compilations A and B range over the three axes of Section~\ref{sec:oracle-axes}.}
+\caption{The differential testing oracle. The same generated program is compiled two (or more) ways that should agree; deterministic output guarantees that any checksum disagreement is a compiler defect. Compilations A and B range over the four axes of Section~\ref{sec:oracle-axes}.}
 \label{fig:oracle}
 \end{figure}
 
 \subsection{Oracle Axes}
 \label{sec:oracle-axes}
 
-The two compilations being compared can differ along any of three axes, and HIPGen's harness supports all three. Hence, for any given generated file, a potential of 8 (=$2^3$) different compilation paths and thus differential oracles can be used to compare to one another.
+The two compilations being compared can differ along any of four axes, and HIPGen's harness supports all four. Hence, for any given generated file, a nominal space of 16 (=$2^4$) compilation configurations is available for pairwise comparison, though not every combination is realisable in practice: the instruction-selection axis applies only to the AMD native-code path, since \texttt{-fglobal-isel} is meaningless for the NVIDIA toolchain and the SPIR-V target.
 
 \textbf{Optimisation level} is the primary axis: the same kernel is compiled at \texttt{-O0} and \texttt{-O3} with the same compiler. This is the cheapest oracle (a single toolchain on a single machine) and historically the most productive for optimiser bugs, since the two levels run very different sets of passes over identical input.
 
 \textbf{Cross-compiler} testing compiles the same source through two distinct HIP toolchains. HIP's portability makes this possible: the identical \texttt{.hip} file can be compiled by AMD's \texttt{hipcc} targeting the RDNA3 device, and by the NVIDIA path in which \texttt{hipcc} (or \texttt{nvcc} beneath it) compiles HIP as a thin layer over CUDA for an NVIDIA GPU. Because the two back-ends are entirely separate implementations of the same language semantics, a disagreement localises a defect to one vendor's compiler. This axis is the closest HIPGen comes to the original CLsmith methodology of comparing many independent vendor compilers. Warp-level modes (\texttt{barrier-warp} and \texttt{semaphore}) are excluded from cross-compiler comparison by default, because their behaviour legitimately depends on the wavefront size, which differs between the vendors (Section~\ref{sec:warpsync}).
 
-\textbf{SPIR-V round-trip} testing compiles the kernel through the SPIR-V intermediate target (\texttt{clang++ -x HIP -target spirv64}) rather than directly to native code, exercising the alternative lowering path of Figure~\ref{fig:pipeline}. A fourth, related lever is available without leaving a single compiler: forcing GlobalISel on or off with \texttt{-fglobal-isel}/\texttt{-fno-global-isel} (Section~\ref{sec:uniform-divergent}) compares the two instruction-selection frameworks against each other. These parameter-level axes do not require a second machine or vendor, and so are cheap to add to any campaign.
+\textbf{SPIR-V round-trip} testing compiles the kernel through the SPIR-V intermediate target (\texttt{clang++ -x HIP -target spirv64}) rather than directly to native code, exercising the alternative lowering path of Figure~\ref{fig:pipeline}.
+
+\textbf{Instruction selection} is the fourth axis, available without leaving a single compiler: forcing GlobalISel on or off with \texttt{-fglobal-isel}/\texttt{-fno-global-isel} (Section~\ref{sec:uniform-divergent}) compares the two instruction-selection frameworks against each other. Together with the SPIR-V axis, these parameter-level axes do not require a second machine or vendor, and so are cheap to add to any campaign.
 
 \subsection{Runtime Thread Count}
 
@@ -1160,7 +1162,7 @@ The evaluation is organised around four questions.
 
     \item \textbf{Defect classes and implicated components.} What classes of defect (crash, spurious error, miscompilation) does differential testing of the HIP compiler reveal, and which compiler components, the Clang HIP frontend, the LLVM middle-end, or the AMDGPU backend, are most often implicated?
 
-    \item \textbf{Comparison of oracles.} Among the three differential oracles (optimisation level, cross-compiler, SPIR-V round-trip), which finds the most distinct defects per unit of compute, and are the sets of defects they find substantially disjoint? A disjoint result would justify running all three; a heavily overlapping result would let one be dropped.
+    \item \textbf{Comparison of oracles.} Among the four differential oracles (optimisation level, instruction selection, cross-compiler, SPIR-V round-trip), which finds the most distinct defects per unit of compute, and are the sets of defects they find substantially disjoint? A disjoint result would justify running all four; a heavily overlapping result would let some be dropped.
 
     \item \textbf{Comparison of modes.} Which modes are most productive, and do the communicating modes (barrier, atomic, semaphore) find a distinct class of defect, synchronisation and memory-ordering bugs, that the embarrassingly-parallel and single-threaded modes do not? CLsmith's experience, in which barrier-dependent bugs were found but no bug intrinsically required atomics, gives a concrete hypothesis to test.
 \end{enumerate}

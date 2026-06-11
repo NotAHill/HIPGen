@@ -1,38 +1,48 @@
-Yet Another Random Program Generator
-====================================
+HIPGen
+======
 
-[![TravisCI build status (Linux and Mac)](https://travis-ci.org/intel/yarpgen.svg?branch=main)](https://travis-ci.org/intel/yarpgen)
-[![Appveyor build status (Windows and Ubuntu)](https://ci.appveyor.com/api/projects/status/meuyl409mtd4cljb/branch/main?svg=true)](https://ci.appveyor.com/project/webmasterintel/yarpgen/branch/main)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/intel/yarpgen/blob/main/LICENSE.txt)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE.txt)
 
-``yarpgen`` is a random program generator, which produces correct runnable C/C++ and DPC++(this work is in an early stage) programs. The generator is specifically designed to trigger compiler optimization bugs and is intended for compiler testing.
+``HIPGen`` is a random program generator for **testing HIP/ROCm GPU compilers**. It
+is built on top of [YARPGen](https://github.com/intel/yarpgen) and extends it with a
+HIP backend that emits GPU kernels exercising a range of GPU-specific behaviours:
+thread synchronisation, warp/block barriers, atomics, semaphores, and dead/live
+code motion across kernels.
 
-A generated random program is guaranteed to be statically and dynamically correct program. This implies no undefined behavior, but allows for implementation defined behavior.
+Each generated program is guaranteed to be statically and dynamically correct (no
+undefined behaviour). When compiled and run it produces a single checksum — a hash
+of all global output values. That checksum must be identical across compilers,
+optimisation levels, and codegen backends. **If two configurations disagree, you've
+found a miscompilation.**
 
-Currently, there exist two versions of YARPGen: one is designed to test loops (it is under development and lives in the main branch), and the other one is designed to test scalar optimizations (it lives in [v1 branch](https://github.com/intel/yarpgen/tree/v1)).
-The information about YARPGen and loop version can be found in [this talk](https://youtu.be/Yyj2Fex9yEo) and [this paper](papers/yarpgen-pldi-2023.pdf), published at PLDI23.
-More information about scalar version can be found in [this talk](https://www.youtube.com/watch?v=mb9aRoXnicE) and [this paper](papers/yarpgen-ooplsa-2020.pdf), published at the OOPSLA 2020 and received an ACM SIGPLAN distinguished paper award.
+How it works
+------------
 
-Each generated program consists of several files and after being compiled and run produces a decimal number, which is hash of all program global variable values. This number is supposed to be the same for all compilers and optimization levels. If the output differs for different compilers and/or optimization levels, you should have encountered a compiler bug.
+For each test, HIPGen emits three files into an output directory:
 
-Several techniques are used to increase the probability of triggering compiler bugs:
+| File         | Contents                                                        |
+|--------------|-----------------------------------------------------------------|
+| `func.hip`   | The generated `__global__` kernel(s) and helpers                |
+| `driver.hip` | `main()` — allocates buffers, launches the kernel, prints hash  |
+| `init.h`     | `extern` declarations shared between the two                    |
 
-* all variable types, alignments and values / value ranges are known at the time of generation, which allows the accurate detection of undefined behavior and provides maximum variability of produced code.
-* the generation is random, but it is guided by a number of policies, which increase the likelihood of applying optimizations to the generated code.
-* in some cases a high level model of computations with known properties is generated first and then augmented with other random computations. This ensures that the code is "meaningful" and is more similar to code written by a human being.
+Differential testing compiles each program several ways and compares the printed
+checksums. HIPGen's default oracle is **2-axis** — optimisation level (`-O0` vs
+`-O3`) × instruction selector (SelectionDAG vs GlobalISel) — giving four
+configurations per program. A mismatch is saved for reduction and triage.
 
-Compiler bugs found by YARP Generator
--------------------------------------
+Requirements
+------------
 
-``yarpgen`` managed to find more than 260 bugs in [``gcc``](https://gcc.gnu.org/), [``clang``](https://clang.llvm.org/), [``ispc``](https://ispc.github.io/), [``dpc++``](https://software.intel.com/content/www/us/en/develop/tools/oneapi/components/dpc-compiler.html), [``sde``](https://software.intel.com/content/www/us/en/develop/articles/intel-software-development-emulator.html), [`alive2`](https://github.com/AliveToolkit/alive2) and a comparable number of bugs in
-proprietary compilers. For the list of the bugs in ``gcc``, ``clang``, ``ispc``, and ``alive2`` see [bugs.rst](bugs.rst).
+* A C++17 host compiler and [CMake](https://cmake.org/) ≥ 3.x (to build the generator)
+* [ROCm](https://rocm.docs.amd.com/) with `hipcc` on your `PATH` (to compile/run tests)
+* An AMD GPU to execute the generated programs
 
-If you have used ``yarpgen`` to find bugs in open source compilers, please update bugs.rst. We are also excited to hear about your experience using it with proprietary compilers and other tools you might want to validate.
+The generator itself builds and runs anywhere; only compiling and running the
+generated `.hip` programs needs ROCm + a GPU.
 
-Building and running
---------------------
-
-Building ``yarpgen`` is trivial.  All you have to do is to use cmake:
+Building
+--------
 
 ```sh
 mkdir build
@@ -41,31 +51,105 @@ cmake ..
 make
 ```
 
-To run ``yarpgen`` we recommend using [``run_gen.py``](scripts/run_gen.py) script, which will run the generator for you
-on a number of available compilers with a set of pre-defined options. Feel free to hack
-[``test_sets.txt``](scripts/test_sets.txt) to add or remove compiler options.
+This produces the `yarpgen` binary in `build/`.
 
-The script will run several compilers with several compiler options and run executables to compare the output results. If the results mismatch, the test program will be saved in "testing/results" folder for your analysis.
+Generating a single test
+-------------------------
 
-Also you may want to test compilers for future hardware, which is not available to you at the moment. The standard way to do that is to download the [Intel® Software Development Emulator](http://www.intel.com/software/sde). ``run_gen.py`` assumes that it is available in your ``$PATH``.
+```sh
+mkdir -p out
+./build/yarpgen --std=hip --mode=basic -o out
+```
 
-ISPC testing
-------------
+This writes `func.hip`, `driver.hip`, and `init.h` into `out/`. Compile and run it
+manually with:
 
-If you want to test [ISPC](https://ispc.github.io/), make sure that it is present in your path, as well as
-[``ispc-proxy``](scripts/ispc-proxy) and [``ispc-disp``](scripts/ispc-disp). After that you can use
-[``run_gen.py``](scripts/run_gen.py)  with ``--std=ispc`` as usual.
+```sh
+hipcc out/driver.hip -o out/test && ./out/test   # prints a checksum
+```
 
-Contacts
---------
+Useful generator flags:
 
-To contact authors, ask questions, or leave your feedback please use Github [issues](https://github.com/intel/yarpgen/issues) or reach out directly through contacts available in Github profiles.
+| Flag                 | Meaning                                                        |
+|----------------------|----------------------------------------------------------------|
+| `--std=hip`          | Emit a HIP program (required for all modes below)              |
+| `--mode=<mode>`      | Select a HIP generation mode (see table); repeatable          |
+| `-o, --out-dir=<d>`  | Output directory (must already exist; default `.`)            |
+| `-s, --seed=<n>`     | Fixed seed for reproducibility (`0` = random)                 |
+| `--no-arrays=<bool>` | Scalars only, no array generation                             |
+| `--warp-size=<32\|64>` | Warp/wavefront size for `barrier-warp` (64 for GCN/CDNA)     |
 
-People
-------
+### Generation modes
 
-* Vsevolod Livinskii
-* Dmitry Babokin
-* John Regehr
+| `--mode`            | What it stresses                                              |
+|---------------------|---------------------------------------------------------------|
+| *(none)*            | Single-thread baseline kernel                                 |
+| `simple-sync`       | Single thread with `__syncthreads()` / `__syncwarp()`        |
+| `basic`             | Parallel kernel, one element per thread                       |
+| `barrier-block`     | Block-level barrier synchronisation                          |
+| `barrier-warp`      | Warp-level barrier synchronisation                           |
+| `atomic-section`    | Atomics guarding critical sections                           |
+| `atomic-reduction`  | Atomic reductions                                            |
+| `semaphore`         | Semaphore-style coordination between threads                 |
+| `emi-dead`          | Equivalence-modulo-inputs: dead code paths                   |
+| `emi-live`          | Equivalence-modulo-inputs: live code paths                   |
 
-Special thanks to Martin Liška and Detlef Riekenberg who used YARPGen to find bugs in various compilers.
+Differential testing
+---------------------
+
+The recommended entry point is the differential test driver, which generates many
+programs, compiles each under all configurations, and reports per-config statistics.
+
+Run a single mode:
+
+```sh
+# test_differential.sh [yarpgen] [hipcc] [num_tests] [mode_flags] [bugs_dir]
+scripts/test_differential.sh ./build/yarpgen hipcc 300 "--mode=basic" /path/to/bugs
+```
+
+Run every mode in sequence:
+
+```sh
+# run_all_modes.sh [yarpgen] [hipcc] [num_tests] [bugs_dir]
+scripts/run_all_modes.sh ./build/yarpgen hipcc 300 /path/to/bugs
+```
+
+Tunable via environment variables:
+
+| Variable          | Default | Meaning                                  |
+|-------------------|---------|------------------------------------------|
+| `COMPILE_TIMEOUT` | `60`    | Per-compile timeout (seconds)            |
+| `RUN_TIMEOUT`     | `60`    | Per-run timeout (seconds)                |
+| `NO_ARRAYS`       | `true`  | Generate scalars only (`false` to enable arrays) |
+
+Any checksum mismatch is saved into the bugs directory, categorised by mode
+(`parallel-basic`, `barrier`, `atomic`, `single-thread-sync`, …).
+
+Reducing a bug
+--------------
+
+Once you have a failing test directory (containing `func.hip`, `driver.hip`,
+`init.h`), shrink it to a minimal reproducer with the delta-debugging reducer:
+
+```sh
+# reduce.sh <test_dir> [oracle]
+scripts/reduce.sh /path/to/bug            # default oracle: o0_vs_o3
+scripts/reduce.sh /path/to/bug isel       # oracle: GlobalISel vs SelectionDAG at -O3
+```
+
+It merges the test into a single self-contained file and iteratively removes lines
+while the mismatch still reproduces, writing the result to `<test_dir>/reduced.hip`.
+
+Credits
+-------
+
+HIPGen extends [YARPGen](https://github.com/intel/yarpgen) by Vsevolod Livinskii,
+Dmitry Babokin, and John Regehr. See [their PLDI'23 paper](papers/yarpgen-pldi-2023.pdf)
+and [OOPSLA'20 paper](papers/yarpgen-ooplsa-2020.pdf) for the design of the
+underlying generator. The HIP backend, GPU generation modes, and differential
+testing / reduction tooling are this project's contribution.
+
+License
+-------
+
+Apache-2.0. See [LICENSE.txt](LICENSE.txt).

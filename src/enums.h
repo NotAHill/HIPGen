@@ -155,6 +155,7 @@ enum class OptionKind {
     UNIQUE_ALIGN_SIZE,
     ALIGN_SIZE,
     ALLOW_DEAD_DATA,
+    NO_ARRAYS,
     EMIT_PRAGMAS,
     OUT_DIR,
     PARAM_SHUFFLE,
@@ -163,6 +164,8 @@ enum class OptionKind {
     MUTATE,
     MUTATION_SEED,
     UB_IN_DC,
+    HIP_MODE,
+    WARP_SIZE,
     MAX_OPTION_ID
 };
 
@@ -215,6 +218,19 @@ enum class SpecialConst {
 enum class CheckAlgo { HASH, ASSERTS, PRECOMPUTE, MAX_CHECK_ALGO };
 
 enum class MutationKind { NONE, EXPRS, ALL, MAX_MUTATION_FIND };
+
+enum class HIPMode {
+    SIMPLE_SYNC,
+    EMI_DEAD,
+    EMI_LIVE,
+    BASIC,            // multi-thread, independent per-thread computation
+    BARRIER_BLOCK,    // multi-thread, __syncthreads() barrier communication
+    BARRIER_WARP,     // multi-thread, __syncwarp() warp-level communication
+    ATOMIC_SECTION,   // multi-thread, atomic counter conditional sections
+    ATOMIC_REDUCTION, // multi-thread, atomic commutative reductions
+    SEMAPHORE,        // 2-thread flag-passing memory model test
+    MAX_HIP_MODE,
+};
 
 // TODO: not all of the cases are supported yet
 enum class ArrayDimsUseKind { FEWER, SAME, MORE };

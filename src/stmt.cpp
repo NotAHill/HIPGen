@@ -26,6 +26,9 @@ limitations under the License.
 
 using namespace yarpgen;
 
+// Size of the EMI dead[] array — keep in sync with EMI_DEAD_SIZE in program.cpp
+static constexpr int EMI_DEAD_SIZE = 8;
+
 void ExprStmt::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
                     std::string offset) {
     stream << offset;
@@ -101,12 +104,102 @@ void DeclStmt::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
 
 void StmtBlock::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
                      std::string offset) {
+    Options &options = Options::getInstance();
+    auto gen_pol = ctx->getGenPolicy();
+    bool in_hip_kernel = options.isHIP() && ctx->isHIPKernel() && gen_pol != nullptr;
+
+    bool do_simple_sync = in_hip_kernel && options.hasHIPMode(HIPMode::SIMPLE_SYNC);
+    bool do_emi_live    = in_hip_kernel && options.hasHIPMode(HIPMode::EMI_LIVE);
+
+    // Barrier mode: getBarrierBlockDim() > 0 only when set by emitKernel.
+    // This prevents sync emission outside barrier-mode kernels.
+    bool do_barrier_block = in_hip_kernel &&
+                            options.hasHIPMode(HIPMode::BARRIER_BLOCK) &&
+                            ctx->getBarrierBlockDim() > 0;
+    bool do_barrier_warp  = in_hip_kernel &&
+                            options.hasHIPMode(HIPMode::BARRIER_WARP) &&
+                            ctx->getBarrierBlockDim() > 0;
+    bool do_barrier = do_barrier_block || do_barrier_warp;
+
+    bool do_atomic_red = in_hip_kernel &&
+                         options.hasHIPMode(HIPMode::ATOMIC_REDUCTION) &&
+                         ctx->getAtomicNumReductions() > 0;
+    bool do_atomic_sec = in_hip_kernel &&
+                         options.hasHIPMode(HIPMode::ATOMIC_SECTION) &&
+                         ctx->getAtomicNumSections() > 0;
+
     for (const auto &stmt : stmts) {
-        stmt->emit(ctx, stream, offset);
-        // TODO: will that work if we have suffix?
-        if (stmt->getKind() != IRNodeKind::LOOP_SEQ &&
-            stmt->getKind() != IRNodeKind::LOOP_NEST)
-            stream << "\n";
+        bool needs_newline = stmt->getKind() != IRNodeKind::LOOP_SEQ &&
+                             stmt->getKind() != IRNodeKind::LOOP_NEST;
+
+        // EMI live: wrap live statement with always-true dead[]-guard
+        bool wrap_live = do_emi_live &&
+                         rand_val_gen->getRandId(gen_pol->emi_live_stmt_distr);
+        if (wrap_live) {
+            int rnd1 = static_cast<int>(rand_val_gen->getRandValue(1, EMI_DEAD_SIZE - 1));
+            int rnd2 = static_cast<int>(rand_val_gen->getRandValue(0, rnd1 - 1));
+            stream << offset << "if (dead[" << rnd1 << "] != dead[" << rnd2 << "]) {\n";
+            stmt->emit(ctx, stream, offset + "    ");
+            if (needs_newline) stream << "\n";
+            stream << offset << "}\n";
+        } else {
+            stmt->emit(ctx, stream, offset);
+            if (needs_newline) stream << "\n";
+        }
+
+        // simple-sync: insert barrier intrinsics after each statement
+        if (do_simple_sync) {
+            if (rand_val_gen->getRandId(gen_pol->sync_threads_distr))
+                stream << offset << "__syncthreads();\n";
+            if (rand_val_gen->getRandId(gen_pol->sync_warp_distr))
+                stream << offset << "__syncwarp();\n";
+        }
+
+        // barrier mode: probabilistically insert sync point + A_offset reset
+        if (do_barrier && rand_val_gen->getRandId(gen_pol->barrier_sync_prob)) {
+            size_t rnd_i = rand_val_gen->getRandValue(
+                static_cast<size_t>(0), ctx->getBarrierD() - 1);
+            size_t Wlinear = ctx->getBarrierBlockDim();
+            if (do_barrier_block)
+                stream << offset << "__syncthreads();\n";
+            else
+                stream << offset << "__syncwarp();\n";
+            stream << offset << "A_offset = perms["
+                   << rnd_i << " * " << Wlinear << " + threadIdx.x];\n";
+        }
+
+        // atomic-reduction: scatter reduction triples through body
+        if (do_atomic_red &&
+            ctx->getAtomicReductionIdx() < ctx->getAtomicNumReductions() &&
+            rand_val_gen->getRandId(gen_pol->atomic_reduction_prob)) {
+            static const char* ops[] = {
+                "atomicAdd", "atomicMin", "atomicMax",
+                "atomicOr",  "atomicAnd", "atomicXor"};
+            size_t op_idx = rand_val_gen->getRandValue(
+                static_cast<size_t>(0), static_cast<size_t>(5));
+            size_t loc_idx = ctx->getAtomicReductionIdx();
+            ctx->advanceAtomicReductionIdx();
+            stream << offset << ops[op_idx]
+                   << "((unsigned int*)&_r[" << loc_idx
+                   << "], (unsigned int)(tlinear + 1u));\n";
+            stream << offset << "__syncthreads();\n";
+            stream << offset << "if (threadIdx.x == 0) { _total += _r["
+                   << loc_idx << "]; _r[" << loc_idx << "] = 0u; }\n";
+            stream << offset << "__syncthreads();\n";
+        }
+
+        // atomic-section: scatter conditional atomic sections through body
+        if (do_atomic_sec &&
+            ctx->getAtomicSectionIdx() < ctx->getAtomicNumSections() &&
+            rand_val_gen->getRandId(gen_pol->atomic_section_prob)) {
+            size_t pair_idx = ctx->getAtomicSectionIdx();
+            ctx->advanceAtomicSectionIdx();
+            stream << offset << "if (atomicAdd((unsigned int*)&_counters["
+                   << pair_idx << "], 1u) == 0u) {\n";
+            stream << offset << "    atomicAdd((unsigned int*)&_specials["
+                   << pair_idx << "], 1u);\n";
+            stream << offset << "}\n";
+        }
     }
 }
 
@@ -160,14 +253,72 @@ StmtBlock::generateStructure(std::shared_ptr<GenCtx> ctx) {
 }
 
 void StmtBlock::populate(std::shared_ptr<PopulateCtx> ctx) {
+    Options &options = Options::getInstance();
     auto gen_pol = ctx->getGenPolicy();
+    bool do_emi_dead = options.isHIP() &&
+                       options.hasHIPMode(HIPMode::EMI_DEAD) &&
+                       gen_pol != nullptr;
+    size_t emi_dead_count = 0;
 
+    std::vector<std::shared_ptr<Stmt>> new_stmts;
+    new_stmts.reserve(stmts.size());
     for (auto &stmt : stmts) {
         if (stmt->getKind() != IRNodeKind::STUB)
             stmt->populate(ctx);
         else
             stmt = ExprStmt::create(ctx);
+        new_stmts.push_back(stmt);
+
+        // Inject an EMI dead block after this statement when the mode is
+        // active and we have not reached the per-kernel cap.
+        if (do_emi_dead && emi_dead_count < gen_pol->emi_dead_max_count &&
+            rand_val_gen->getRandId(gen_pol->emi_dead_block_distr)) {
+            new_stmts.push_back(EMIDeadBlockStmt::generate(ctx));
+            emi_dead_count++;
+        }
     }
+    stmts = std::move(new_stmts);
+}
+
+void EMIDeadBlockStmt::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
+                             std::string offset) {
+    stream << offset << "if (dead[" << rnd1 << "] < dead[" << rnd2 << "]) {\n";
+    body->emit(ctx, stream, offset + "    ");
+    stream << offset << "}\n";
+}
+
+std::shared_ptr<EMIDeadBlockStmt>
+EMIDeadBlockStmt::generate(std::shared_ptr<PopulateCtx> ctx) {
+    // Choose rnd1 > rnd2 so that dead[rnd1] > dead[rnd2] always (since
+    // dead[j] = j), making the condition dead[rnd1] < dead[rnd2] always false
+    // at runtime. The compiler cannot resolve this statically — dead[] is a
+    // runtime kernel parameter.
+    int rnd1 = static_cast<int>(rand_val_gen->getRandValue(1, EMI_DEAD_SIZE - 1));
+    int rnd2 = static_cast<int>(rand_val_gen->getRandValue(0, rnd1 - 1));
+
+    // Create a child context with taken=false so any UB inside the unreachable
+    // region is harmless. We deliberately share ext_out_sym_tbl with the
+    // parent: AssignmentExpr::create allocates a fresh LHS variable and adds
+    // it to ext_out_sym_tbl, which feeds the kernel parameter list. If we
+    // used a throwaway table, the new variables would never be declared as
+    // kernel parameters and the emitted code would not compile. Since the
+    // block is runtime-dead (condition is always false), no actual mutation
+    // of observable state occurs at runtime — preserving the fuzzing value of
+    // testing how the compiler handles surrounding reachable code near
+    // unreachable blocks that reference real outputs.
+    auto dead_ctx = std::make_shared<PopulateCtx>(ctx);
+    dead_ctx->setTaken(false);
+
+    // Generate a small number of real statements using normal machinery.
+    size_t stmt_count = static_cast<size_t>(rand_val_gen->getRandValue(1, 3));
+    std::vector<std::shared_ptr<Stmt>> stmts;
+    stmts.reserve(stmt_count);
+    for (size_t i = 0; i < stmt_count; ++i) {
+        stmts.push_back(ExprStmt::create(dead_ctx));
+    }
+    auto body = std::make_shared<StmtBlock>(stmts);
+
+    return std::make_shared<EMIDeadBlockStmt>(rnd1, rnd2, body);
 }
 
 void ScopeStmt::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,

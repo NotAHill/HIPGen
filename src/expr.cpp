@@ -1679,71 +1679,91 @@ Expr::EvalResType BinaryExpr::rebuild(EvalCtx &ctx) {
 
 void BinaryExpr::emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
                       std::string offset) {
-    stream << offset << "((";
-    lhs->emit(ctx, stream);
-    stream << ")";
-    switch (op) {
-        case BinaryOp::ADD:
-            stream << " + ";
-            break;
-        case BinaryOp::SUB:
-            stream << " - ";
-            break;
-        case BinaryOp::MUL:
-            stream << " * ";
-            break;
-        case BinaryOp::DIV:
-            stream << " / ";
-            break;
-        case BinaryOp::MOD:
-            stream << " % ";
-            break;
-        case BinaryOp::LT:
-            stream << " < ";
-            break;
-        case BinaryOp::GT:
-            stream << " > ";
-            break;
-        case BinaryOp::LE:
-            stream << " <= ";
-            break;
-        case BinaryOp::GE:
-            stream << " >= ";
-            break;
-        case BinaryOp::EQ:
-            stream << " == ";
-            break;
-        case BinaryOp::NE:
-            stream << " != ";
-            break;
-        case BinaryOp::LOG_AND:
-            stream << " && ";
-            break;
-        case BinaryOp::LOG_OR:
-            stream << " || ";
-            break;
-        case BinaryOp::BIT_AND:
-            stream << " & ";
-            break;
-        case BinaryOp::BIT_OR:
-            stream << " | ";
-            break;
-        case BinaryOp::BIT_XOR:
-            stream << " ^ ";
-            break;
-        case BinaryOp::SHL:
-            stream << " << ";
-            break;
-        case BinaryOp::SHR:
-            stream << " >> ";
-            break;
-        case BinaryOp::MAX_BIN_OP:
-            ERROR("Bad binary operator");
-            break;
+    auto emitCore = [&]() {
+        stream << offset << "((";
+        lhs->emit(ctx, stream);
+        stream << ")";
+        switch (op) {
+            case BinaryOp::ADD:
+                stream << " + ";
+                break;
+            case BinaryOp::SUB:
+                stream << " - ";
+                break;
+            case BinaryOp::MUL:
+                stream << " * ";
+                break;
+            case BinaryOp::DIV:
+                stream << " / ";
+                break;
+            case BinaryOp::MOD:
+                stream << " % ";
+                break;
+            case BinaryOp::LT:
+                stream << " < ";
+                break;
+            case BinaryOp::GT:
+                stream << " > ";
+                break;
+            case BinaryOp::LE:
+                stream << " <= ";
+                break;
+            case BinaryOp::GE:
+                stream << " >= ";
+                break;
+            case BinaryOp::EQ:
+                stream << " == ";
+                break;
+            case BinaryOp::NE:
+                stream << " != ";
+                break;
+            case BinaryOp::LOG_AND:
+                stream << " && ";
+                break;
+            case BinaryOp::LOG_OR:
+                stream << " || ";
+                break;
+            case BinaryOp::BIT_AND:
+                stream << " & ";
+                break;
+            case BinaryOp::BIT_OR:
+                stream << " | ";
+                break;
+            case BinaryOp::BIT_XOR:
+                stream << " ^ ";
+                break;
+            case BinaryOp::SHL:
+                stream << " << ";
+                break;
+            case BinaryOp::SHR:
+                stream << " >> ";
+                break;
+            case BinaryOp::MAX_BIN_OP:
+                ERROR("Bad binary operator");
+                break;
+        }
+        stream << "(";
+        rhs->emit(ctx, stream);
+        stream << "))";
+    };
+
+    Options &options = Options::getInstance();
+    auto gen_pol = ctx->getGenPolicy();
+    bool do_emi_live = options.isHIP() && options.hasHIPMode(HIPMode::EMI_LIVE) &&
+                       ctx->isHIPKernel() && gen_pol != nullptr &&
+                       rand_val_gen->getRandId(gen_pol->emi_live_expr_distr);
+
+    if (do_emi_live) {
+        int choice = static_cast<int>(rand_val_gen->getRandValue(0, 3));
+        switch (choice) {
+            case 0: stream << "("; emitCore(); stream << " + 0)"; break;
+            case 1: stream << "("; emitCore(); stream << " | 0)"; break;
+            case 2: stream << "("; emitCore(); stream << " ^ 0)"; break;
+            case 3: stream << "(~~("; emitCore(); stream << "))"; break;
+        }
+    } else {
+        emitCore();
     }
-    stream << "(";
-    rhs->emit(ctx, stream);
-    stream << "))";
 }
 
 BinaryExpr::BinaryExpr(BinaryOp _op, std::shared_ptr<Expr> _lhs,

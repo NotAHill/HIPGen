@@ -92,12 +92,19 @@ GenPolicy::GenPolicy() {
     expr_stmt_kind_pop_distr.emplace_back(IRNodeKind::REDUCTION, 30);
     shuffleProbProxy(expr_stmt_kind_pop_distr);
 
-    min_new_arr_num = 2;
-    max_new_arr_num = 4;
+    Options &opts = Options::getInstance();
+    if (opts.getNoArrays()) {
+        min_new_arr_num = 0;
+        max_new_arr_num = 0;
+    } else {
+        min_new_arr_num = 2;
+        max_new_arr_num = 4;
+    }
     uniformProbFromMax(new_arr_num_distr, max_new_arr_num, min_new_arr_num);
 
     out_kind_distr.emplace_back(Probability<DataKind>(DataKind::VAR, 20));
-    out_kind_distr.emplace_back(Probability<DataKind>(DataKind::ARR, 20));
+    if (!opts.getNoArrays())
+        out_kind_distr.emplace_back(Probability<DataKind>(DataKind::ARR, 20));
     shuffleProbProxy(out_kind_distr);
 
     max_arith_depth = 4;
@@ -419,6 +426,38 @@ GenPolicy::GenPolicy() {
     vectorizable_loop_distr.emplace_back(true, 20);
     vectorizable_loop_distr.emplace_back(false, 70);
     shuffleProbProxy(vectorizable_loop_distr);
+
+    // HIP single-thread mode defaults (empirical — retune after measuring output)
+    sync_threads_distr   = {{false, 90}, {true, 10}};  // ~10% insertion rate
+    sync_warp_distr      = {{false, 95}, {true, 5}};   // ~5% insertion rate
+    emi_dead_block_distr = {{false, 85}, {true, 15}};  // ~15% chance per statement boundary
+    emi_dead_max_count   = 5;  // at most 5 dead blocks per kernel regardless of probability
+    emi_live_stmt_distr  = {{false, 92}, {true, 8}};   // ~8% of statements get wrapped
+    emi_live_expr_distr  = {{false, 90}, {true, 10}};  // ~10% of emitted expressions get mutated
+
+    // Parallel mode defaults
+    // block_dim_x: multiples of 32, weighted towards 128/256 (common workloads)
+    block_dim_x_distr = {{static_cast<size_t>(32),  10},
+                         {static_cast<size_t>(64),  20},
+                         {static_cast<size_t>(128), 35},
+                         {static_cast<size_t>(256), 25},
+                         {static_cast<size_t>(512), 10}};
+    // grid_dim_x: small range [1..16]
+    grid_dim_x_distr  = {{static_cast<size_t>(1),  10},
+                         {static_cast<size_t>(2),  20},
+                         {static_cast<size_t>(4),  35},
+                         {static_cast<size_t>(8),  25},
+                         {static_cast<size_t>(16), 10}};
+    // shared_var_prob: 15% chance of emitting a __shared__ scratch buffer
+    shared_var_prob = {{false, 85}, {true, 15}};
+
+    // Barrier mode defaults
+    barrier_sync_prob = {{false, 80}, {true, 20}};  // ~20% chance per statement
+    barrier_d_val = 10;                              // 10 permutations (CLsmith default)
+
+    // Atomic mode defaults
+    atomic_reduction_prob = {{false, 85}, {true, 15}};  // ~15% per statement
+    atomic_section_prob   = {{false, 90}, {true, 10}};  // ~10% per statement
 }
 
 void GenPolicy::makeVectorizable() {

@@ -140,6 +140,15 @@ std::vector<OptionDescr> yarpgen::OptionParser::options_set{
      OptionParser::parseAllowDeadData,
      "false",
      {"true", "false"}},
+    {OptionKind::NO_ARRAYS,
+     "",
+     "--no-arrays",
+     true,
+     "Disable array generation (scalars only)",
+     "Can't parse no-arrays",
+     OptionParser::parseNoArrays,
+     "false",
+     {"true", "false"}},
     {OptionKind::EMIT_PRAGMAS,
      "",
      "--emit-pragmas",
@@ -204,6 +213,28 @@ std::vector<OptionDescr> yarpgen::OptionParser::options_set{
      OptionParser::parseAllowUBInDC,
      "none",
      {"none", "some", "all"}},
+    {OptionKind::HIP_MODE,
+     "",
+     "--mode",
+     true,
+     "HIP generation mode (simple-sync, emi-dead, emi-live, basic, "
+     "barrier-block, barrier-warp, atomic-section, atomic-reduction, semaphore). Repeatable.",
+     "Invalid --mode value",
+     [](std::string val) { OptionParser::parseHIPMode(val); },
+     "",
+     {"simple-sync", "emi-dead", "emi-live", "basic",
+      "barrier-block", "barrier-warp", "atomic-section", "atomic-reduction",
+      "semaphore"}},
+    {OptionKind::WARP_SIZE,
+     "",
+     "--warp-size",
+     true,
+     "Warp/wavefront size for barrier-warp mode (32 or 64). "
+     "Default 32 (RDNA2/3, NVIDIA). Use 64 for AMD GCN/CDNA targets.",
+     "Invalid --warp-size value (must be 32 or 64)",
+     [](std::string val) { OptionParser::parseWarpSize(val); },
+     "32",
+     {"32", "64"}},
 };
 
 static void dumpVersion(std::ostream &stream) {
@@ -446,6 +477,16 @@ void OptionParser::parseAllowDeadData(std::string val) {
         printHelpAndExit("Can't recognize allow dead data");
 }
 
+void OptionParser::parseNoArrays(std::string val) {
+    Options &options = Options::getInstance();
+    if (val == "true")
+        options.setNoArrays(true);
+    else if (val == "false")
+        options.setNoArrays(false);
+    else
+        printHelpAndExit("Can't recognize no-arrays");
+}
+
 void OptionParser::parseEmitPragmas(std::string val) {
     Options &options = Options::getInstance();
     if (val == "none")
@@ -513,6 +554,49 @@ void OptionParser::parseAllowUBInDC(std::string allow_ub_in_dc_str) {
         options.setAllowUBInDC(OptionLevel::ALL);
     else
         printHelpAndExit("Can't recognize input as arguments use level");
+}
+
+void OptionParser::parseHIPMode(std::string mode_str) {
+    Options &options = Options::getInstance();
+    // initOptions() calls every action with its default value ("").
+    // Empty string means no mode was selected — clear any previously set modes
+    // so re-initialisation between tests starts clean.
+    if (mode_str.empty()) {
+        // Reset hip_modes to empty on re-initialisation
+        // (Options singleton persists across test runs in the same process)
+        options.clearHIPModes();
+        return;
+    }
+    if (mode_str == "simple-sync")
+        options.addHIPMode(HIPMode::SIMPLE_SYNC);
+    else if (mode_str == "emi-dead")
+        options.addHIPMode(HIPMode::EMI_DEAD);
+    else if (mode_str == "emi-live")
+        options.addHIPMode(HIPMode::EMI_LIVE);
+    else if (mode_str == "basic")
+        options.addHIPMode(HIPMode::BASIC);
+    else if (mode_str == "barrier-block")
+        options.addHIPMode(HIPMode::BARRIER_BLOCK);
+    else if (mode_str == "barrier-warp")
+        options.addHIPMode(HIPMode::BARRIER_WARP);
+    else if (mode_str == "atomic-section")
+        options.addHIPMode(HIPMode::ATOMIC_SECTION);
+    else if (mode_str == "atomic-reduction")
+        options.addHIPMode(HIPMode::ATOMIC_REDUCTION);
+    else if (mode_str == "semaphore")
+        options.addHIPMode(HIPMode::SEMAPHORE);
+    else
+        printHelpAndExit("Unknown --mode value: " + mode_str);
+}
+
+void OptionParser::parseWarpSize(std::string val) {
+    Options &options = Options::getInstance();
+    if (val == "32")
+        options.setWarpSize(32);
+    else if (val == "64")
+        options.setWarpSize(64);
+    else if (!val.empty())
+        printHelpAndExit("--warp-size must be 32 or 64");
 }
 
 void Options::dump(std::ostream &stream) {

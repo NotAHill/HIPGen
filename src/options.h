@@ -19,6 +19,7 @@ limitations under the License.
 #pragma once
 
 #include "enums.h"
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
@@ -92,6 +93,7 @@ class OptionParser {
     static void parseUniqueAlignSize(std::string val);
     static void parseAlignSize(std::string val);
     static void parseAllowDeadData(std::string val);
+    static void parseNoArrays(std::string val);
     static void parseEmitPragmas(std::string val);
     static void parseOutDir(std::string val);
     static void parseUseParamShuffle(std::string val);
@@ -99,6 +101,8 @@ class OptionParser {
     static void parseMutationKind(std::string mutate_str);
     static void parseMutationSeed(std::string mutation_seed_str);
     static void parseAllowUBInDC(std::string allow_ub_in_dc_str);
+    static void parseHIPMode(std::string mode_str);
+    static void parseWarpSize(std::string val);
 };
 
 class Options {
@@ -148,6 +152,9 @@ class Options {
     void setAllowDeadData(bool val) { allow_dead_data = val; }
     bool getAllowDeadData() { return allow_dead_data; }
 
+    void setNoArrays(bool val) { no_arrays = val; }
+    bool getNoArrays() { return no_arrays; }
+
     void setEmitPragmas(OptionLevel _val) { emit_pragmas = _val; }
     OptionLevel getEmitPragmas() { return emit_pragmas; }
 
@@ -169,6 +176,33 @@ class Options {
     void setAllowUBInDC(OptionLevel _val) { allow_ub_in_dc = _val; }
     OptionLevel getAllowUBInDC() { return allow_ub_in_dc; }
 
+    void addHIPMode(HIPMode mode) {
+        if (std::find(hip_modes.begin(), hip_modes.end(), mode) == hip_modes.end())
+            hip_modes.push_back(mode);
+    }
+    bool hasHIPMode(HIPMode mode) const {
+        return std::find(hip_modes.begin(), hip_modes.end(), mode) != hip_modes.end();
+    }
+    bool hasAnyEMIMode() const {
+        return hasHIPMode(HIPMode::EMI_DEAD) || hasHIPMode(HIPMode::EMI_LIVE);
+    }
+    // Returns true if any active mode requires ParallelProgramGenerator
+    bool isParallelMode() const {
+        return hasHIPMode(HIPMode::BASIC) ||
+               hasHIPMode(HIPMode::BARRIER_BLOCK) ||
+               hasHIPMode(HIPMode::BARRIER_WARP) ||
+               hasHIPMode(HIPMode::ATOMIC_SECTION) ||
+               hasHIPMode(HIPMode::ATOMIC_REDUCTION) ||
+               hasHIPMode(HIPMode::SEMAPHORE);
+    }
+    const std::vector<HIPMode>& getHIPModes() const { return hip_modes; }
+    void clearHIPModes() { hip_modes.clear(); }
+
+    // Warp/wavefront size for barrier-warp mode.
+    // Default 32 (RDNA2/3, NVIDIA). Use 64 for AMD GCN/CDNA targets.
+    void setWarpSize(size_t val) { warp_size = val; }
+    size_t getWarpSize() const { return warp_size; }
+
     void dump(std::ostream &stream);
 
   private:
@@ -176,7 +210,7 @@ class Options {
         : seed(0), std(LangStd::CXX), check_algo(CheckAlgo::HASH),
           inp_as_args(OptionLevel::SOME), emit_align_attr(OptionLevel::SOME),
           unique_align_size(false),
-          align_size(AlignmentSize::MAX_ALIGNMENT_SIZE), allow_dead_data(false),
+          align_size(AlignmentSize::MAX_ALIGNMENT_SIZE), allow_dead_data(false), no_arrays(false),
           emit_pragmas(OptionLevel::SOME), out_dir("."),
           use_param_shuffle(false), expl_loop_params(false),
           mutation_kind(MutationKind::NONE), mutation_seed(0),
@@ -196,6 +230,7 @@ class Options {
     AlignmentSize align_size;
 
     bool allow_dead_data;
+    bool no_arrays;
 
     OptionLevel emit_pragmas;
 
@@ -211,5 +246,8 @@ class Options {
 
     // If we want to allow Undefined Behavior in Dead Code
     OptionLevel allow_ub_in_dc;
+
+    std::vector<HIPMode> hip_modes;
+    size_t warp_size{32};   // 32 for RDNA2/3 and NVIDIA; 64 for AMD GCN/CDNA
 };
 } // namespace yarpgen

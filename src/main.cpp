@@ -18,6 +18,7 @@ limitations under the License.
 //////////////////////////////////////////////////////////////////////////////
 #include "options.h"
 #include "program.h"
+#include "parallel_program.h"
 #include "utils.h"
 
 #include <iostream>
@@ -39,8 +40,13 @@ int main(int argc, char *argv[]) {
         rand_val_gen->setMutationSeed(options.getMutationSeed());
     }
 
-    ProgramGenerator new_program;
-    new_program.emit();
+    if (options.isHIP() && options.isParallelMode()) {
+        ParallelProgramGenerator gen;
+        gen.emit();
+    } else {
+        ProgramGenerator new_program;
+        new_program.emit();
+    }
 
     return 0;
 }

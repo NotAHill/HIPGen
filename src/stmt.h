@@ -277,4 +277,34 @@ class StubStmt : public Stmt {
   private:
     std::string text;
 };
+
+// An EMI dead-by-construction block.
+// Condition: dead[rnd1] < dead[rnd2] where rnd1 > rnd2, always false at runtime
+// because dead[j] = j. The compiler cannot resolve this statically — dead[] is
+// a runtime kernel parameter.
+// Body: real generated statements produced by the normal statement-generation
+// machinery. The block is runtime-dead, so its writes are never observed.
+// We use IRNodeKind::BLOCK (not STUB) so that StmtBlock::populate() does not
+// replace the node via ExprStmt::create(). The node is fully formed at
+// construction time and our populate() override is a no-op.
+class EMIDeadBlockStmt : public Stmt {
+  public:
+    EMIDeadBlockStmt(int _rnd1, int _rnd2, std::shared_ptr<StmtBlock> _body)
+        : rnd1(_rnd1), rnd2(_rnd2), body(std::move(_body)) {}
+
+    IRNodeKind getKind() final { return IRNodeKind::BLOCK; }
+
+    void emit(std::shared_ptr<EmitCtx> ctx, std::ostream &stream,
+              std::string offset = "") override;
+    // Already populated on creation; do nothing here.
+    void populate(std::shared_ptr<PopulateCtx> ctx) override {}
+
+    static std::shared_ptr<EMIDeadBlockStmt>
+    generate(std::shared_ptr<PopulateCtx> ctx);
+
+  private:
+    int rnd1; // rnd1 > rnd2; dead[rnd1] > dead[rnd2] always
+    int rnd2;
+    std::shared_ptr<StmtBlock> body;
+};
 } // namespace yarpgen

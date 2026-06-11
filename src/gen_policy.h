@@ -202,6 +202,32 @@ class GenPolicy {
     std::vector<Probability<bool>> vectorizable_loop_distr;
     void makeVectorizable();
 
+    // HIP single-thread mode distributions.
+    // These are empirical starting points — tune by measuring avg constructs
+    // per kernel and adjusting to keep generated programs compilable in < 5s.
+    std::vector<Probability<bool>> sync_threads_distr;   // true = insert __syncthreads()
+    std::vector<Probability<bool>> sync_warp_distr;      // true = insert __syncwarp()
+    std::vector<Probability<bool>> emi_dead_block_distr; // true = inject an EMI dead block
+    size_t emi_dead_max_count; // hard cap on EMI dead blocks per kernel (prevents runaway)
+    std::vector<Probability<bool>> emi_live_stmt_distr;  // true = wrap stmt with dead[]-guard
+    std::vector<Probability<bool>> emi_live_expr_distr;  // true = wrap expr with identity op
+
+    // Parallel mode (BASIC, BARRIER, etc.) distributions.
+    // block_dim_x is always a multiple of 32 (warp-aligned).
+    // grid_dim_x is the number of thread blocks.
+    // shared_var_prob controls __shared__ scratch buffer generation in BASIC mode.
+    std::vector<Probability<size_t>> block_dim_x_distr; // values: 32, 64, 128, 256, 512
+    std::vector<Probability<size_t>> grid_dim_x_distr;  // values: 1..16
+    std::vector<Probability<bool>>   shared_var_prob;   // true = emit __shared__ scratch
+
+    // Barrier mode distributions
+    std::vector<Probability<bool>> barrier_sync_prob;  // true = insert sync point after stmt
+    size_t barrier_d_val;  // number of permutations d (CLsmith used 10)
+
+    // Atomic mode distributions
+    std::vector<Probability<bool>> atomic_reduction_prob; // true = emit a reduction triple
+    std::vector<Probability<bool>> atomic_section_prob;   // true = emit an atomic section
+
   private:
     template <typename T>
     void uniformProbFromMax(std::vector<Probability<T>> &distr, size_t max_num,
